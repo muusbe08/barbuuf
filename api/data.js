@@ -1,7 +1,7 @@
 import { neon } from "@neondatabase/serverless";
 import { createHash } from "node:crypto";
 
-// Guarda todo el escandallo (ajustes, ingredientes y platos) como un único JSON en Neon.
+// Guarda todos los datos de Keuken (ajustes, ingredientes y platos) como un único JSON en Neon.
 // Hace falta un código de acceso para leer y guardar: el de la variable APP_PIN o, si no existe,
 // el elegido por el dueño (aquí solo se guarda su huella SHA-256, no el código).
 const sql = neon((process.env.DATABASE_URL || "").replace(/^﻿/, "").trim());

@@ -91,7 +91,7 @@ function askPin(wrong) {
     box.innerHTML = `<form class="lock-card">
       <img src="icon.svg" alt="" width="72" height="72">
       <h1>Bar Buuf</h1>
-      <p class="muted">Escribe el código de acceso para ver y editar el escandallo.</p>
+      <p class="muted">Escribe el código de acceso para entrar en Keuken.</p>
       <input id="pinIn" type="password" autocomplete="current-password" autocapitalize="none" placeholder="Código de acceso">
       <p id="pinErr" class="pin-err" hidden>Código incorrecto. Inténtalo de nuevo.</p>
       <button class="btn primary block" type="submit">Entrar</button></form>`;

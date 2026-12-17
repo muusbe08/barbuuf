@@ -1,4 +1,4 @@
-// Motor de cálculo del escandallo (mismo método que la plantilla "bar buuf.xlsx").
+// Motor de cálculo de Keuken (mismo método que la plantilla "bar buuf.xlsx").
 //
 //  Ingredientes (con mermas)  = Σ cantidad × costo neto por unidad
 //  + Varios / condimentos      = % de Ajustes sobre los ingredientes
