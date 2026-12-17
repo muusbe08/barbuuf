@@ -1,7 +1,9 @@
 import { neon } from "@neondatabase/serverless";
+import { createHash } from "node:crypto";
 
 // Guarda todo el escandallo (ajustes, ingredientes y platos) como un único JSON en Neon.
-// Si existe la variable APP_PIN, hace falta ese código para leer y guardar.
+// Hace falta un código de acceso para leer y guardar: el de la variable APP_PIN o, si no existe,
+// el elegido por el dueño (aquí solo se guarda su huella SHA-256, no el código).
 const sql = neon((process.env.DATABASE_URL || "").replace(/^﻿/, "").trim());
 let ready;
 const init = () =>
@@ -11,12 +13,13 @@ const init = () =>
     updated_at timestamptz NOT NULL DEFAULT now()
   )`);
 
-const PIN = (process.env.APP_PIN || "").trim();
+const sha = (s) => createHash("sha256").update(String(s)).digest("hex");
+const PIN_HASH = process.env.APP_PIN ? sha(process.env.APP_PIN.trim()) : "1f47ae1f2e358b940827a2a2f9fafeeb34f76ecb15cd38adb98d4d83b1595e8b";
 const ID = "barbuuf";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  if (PIN && (req.headers["x-pin"] || "") !== PIN) return res.status(401).json({ error: "pin" });
+  if (sha((req.headers["x-pin"] || "").trim().toLowerCase()) !== PIN_HASH) return res.status(401).json({ error: "pin" });
   try {
     await init();
     if (req.method === "GET") {

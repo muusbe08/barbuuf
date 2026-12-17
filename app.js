@@ -59,6 +59,7 @@ async function push() {
 async function pull(first) {
   try {
     const { data: remote } = await api("GET");
+    unlock();
     const dirty = localStorage.getItem(LS_DIRTY) === "1";
     if (!remote) {
       await push(); // primera vez: sube los datos de este teléfono
@@ -76,17 +77,41 @@ async function pull(first) {
   } catch (e) {
     if (e.pin) {
       setSync("pin");
-      if (first) askPin();
+      askPin(pinTried);
     } else setSync(location.hostname === "127.0.0.1" || location.hostname === "localhost" ? "local" : "offline");
   }
 }
 
-function askPin() {
-  const p = prompt("Escribe el código de acceso de Bar Buuf:");
-  if (p !== null) {
-    localStorage.setItem(LS_PIN, p.trim());
-    pull(true);
+// Pantalla de bloqueo: se pide el código una vez por teléfono
+function askPin(wrong) {
+  let box = $("#lock");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "lock";
+    box.innerHTML = `<form class="lock-card">
+      <img src="icon.svg" alt="" width="72" height="72">
+      <h1>Bar Buuf</h1>
+      <p class="muted">Escribe el código de acceso para ver y editar el escandallo.</p>
+      <input id="pinIn" type="password" autocomplete="current-password" autocapitalize="none" placeholder="Código de acceso">
+      <p id="pinErr" class="pin-err" hidden>Código incorrecto. Inténtalo de nuevo.</p>
+      <button class="btn primary block" type="submit">Entrar</button></form>`;
+    document.body.appendChild(box);
+    box.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = $("#pinIn").value.trim().toLowerCase();
+      if (!v) return;
+      localStorage.setItem(LS_PIN, v);
+      pinTried = true;
+      pull(true);
+    });
   }
+  $("#pinErr").hidden = !wrong;
+  setTimeout(() => $("#pinIn")?.focus(), 50);
+}
+let pinTried = false;
+function unlock() {
+  $("#lock")?.remove();
+  pinTried = false;
 }
 
 const SYNC_TXT = {

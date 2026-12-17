@@ -1,5 +1,5 @@
 // Service worker: la app abre sin conexión; los cambios se suben al volver la red.
-const CACHE = 'barbuuf-v1';
+const CACHE = 'barbuuf-v2';
 const SHELL = ['/', 'index.html', 'styles.css', 'app.js', 'calc.js', 'seed.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -12,6 +12,6 @@ El método de cálculo es el mismo que el de la plantilla `bar buuf.xlsx`.
 
 ## Técnica
 - HTML/CSS/JS sin compilación (`index.html`, `app.js`, `calc.js`, `seed.js`).
-- `api/data.js`: función de Vercel que guarda todo el escandallo como JSON en Neon (Postgres). Variables: `DATABASE_URL` y, opcional, `APP_PIN` (código de acceso).
+- `api/data.js`: función de Vercel que guarda todo el escandallo como JSON en Neon (Postgres). Variables: `DATABASE_URL` (la pone la integración Neon de Vercel). El código de acceso está guardado como hash SHA-256 en `api/data.js`; se puede cambiar con la variable `APP_PIN`.
 - Funciona sin conexión (service worker + localStorage) y sincroniza al volver la red.
 - Prueba local: `python -m http.server 5178 --bind 127.0.0.1` (sin API, guarda solo en el navegador).
