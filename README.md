@@ -1,0 +1,17 @@
+# Bar Buuf · Escandallo
+
+App web (pensada para el móvil) para el escandallo de Bar Buuf, Ámsterdam:
+
+- **Ingredientes**: nombre, cantidad comprada, precio (con o sin IVA), unidad y rendimiento (mermas).
+- **Platos / recetas**: ingredientes y cantidades exactas de cada plato.
+- **Costo de producción** por ración: ingredientes + % de varios + mano de obra.
+- **Precio de venta** recomendado según el margen de beneficio, con IVA (BTW) de los Países Bajos: 9 % comida, 21 % alcohol.
+- **Rentabilidad**: beneficio por ración, margen real, food cost y semáforo; estimación mensual.
+
+El método de cálculo es el mismo que el de la plantilla `bar buuf.xlsx`.
+
+## Técnica
+- HTML/CSS/JS sin compilación (`index.html`, `app.js`, `calc.js`, `seed.js`).
+- `api/data.js`: función de Vercel que guarda todo el escandallo como JSON en Neon (Postgres). Variables: `DATABASE_URL` y, opcional, `APP_PIN` (código de acceso).
+- Funciona sin conexión (service worker + localStorage) y sincroniza al volver la red.
+- Prueba local: `python -m http.server 5178 --bind 127.0.0.1` (sin API, guarda solo en el navegador).

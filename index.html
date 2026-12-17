@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Bar Buuf · Escandallo</title>
+  <meta name="description" content="Escandallo de Bar Buuf (Ámsterdam): ingredientes, recetas, costo por ración, precio de venta con IVA y rentabilidad de cada plato.">
+  <meta name="theme-color" content="#1f4e4a">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Bar Buuf">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/resumen" aria-label="Inicio">
+      <img src="icon.svg" alt="" width="34" height="34">
+      <span><b>Bar Buuf</b><small>Escandallo · Ámsterdam</small></span>
+    </a>
+    <button id="sync" class="sync" type="button" title="Estado de guardado">…</button>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <nav class="tabs" aria-label="Secciones">
+    <a href="#/resumen" data-tab="resumen"><span class="ico">📊</span>Resumen</a>
+    <a href="#/platos" data-tab="platos"><span class="ico">🍽️</span>Platos</a>
+    <a href="#/ingredientes" data-tab="ingredientes"><span class="ico">🥕</span>Ingredientes</a>
+    <a href="#/ajustes" data-tab="ajustes"><span class="ico">⚙️</span>Ajustes</a>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
