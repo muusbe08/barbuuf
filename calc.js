@@ -101,3 +101,91 @@ export function priceForMargin(costPP, marginPct, vatPct, rounding) {
   if (m >= 1) return 0;
   return roundUp((costPP / (1 - m)) * (1 + n(vatPct) / 100), rounding);
 }
+
+/* ───────────── Control de inventario y análisis de carta ───────────── */
+
+// Valor del stock de un ingrediente (a precio de compra sin IVA)
+export const stockValue = (ing) => n(ing.stock) * unitPrice(ing);
+export const belowPar = (ing) => n(ing.par) > 0 && n(ing.stock) < n(ing.par);
+
+// Importe sin IVA de una compra
+export const purchaseNet = (p) => (p.incVat ? n(p.price) / (1 + n(p.vat) / 100) : n(p.price));
+
+// Ingeniería de menú (Kasavana & Smith):
+//  · popularidad alta si vende ≥ 70 % de la cuota media (70 % × 1/nº platos × total vendido)
+//  · margen de contribución (MC) = precio sin IVA − costo de ingredientes por ración;
+//    alto si supera la media ponderada por ventas.
+export const QUAD = {
+  star: { name: "Estrella", tip: "Popular y rentable: protégelo, destácalo en la carta y no lo toques." },
+  horse: { name: "Caballo", tip: "Se vende mucho pero deja poco: sube un poco el precio o abarata la receta (porción, proveedor)." },
+  puzzle: { name: "Enigma", tip: "Rentable pero se vende poco: recomiéndalo en sala, mejora su nombre, foto o posición en la carta." },
+  dog: { name: "Perro", tip: "Poco popular y poco rentable: rediséñalo o sácalo de la carta." },
+};
+export function menuEngineering(rows) {
+  const items = rows.filter((r) => n(r.d.sold) > 0);
+  const total = items.reduce((s, r) => s + n(r.d.sold), 0);
+  if (!items.length || !total) return { items: [], popLine: 0, cmLine: 0, total: 0 };
+  const popLine = 0.7 * (1 / items.length) * total;
+  const cmLine = items.reduce((s, r) => s + (r.c.saleNet - r.c.ingPP) * n(r.d.sold), 0) / total;
+  return {
+    total, popLine, cmLine,
+    items: items.map((r) => {
+      const cm = r.c.saleNet - r.c.ingPP, sold = n(r.d.sold);
+      const hiP = sold >= popLine, hiM = cm >= cmLine;
+      const q = hiP && hiM ? "star" : hiP ? "horse" : hiM ? "puzzle" : "dog";
+      return { ...r, cm, sold, mix: sold / total, quad: q };
+    }),
+  };
+}
+
+// Consumo teórico mensual por ingrediente según las raciones vendidas al mes
+export function monthlyUsage(data) {
+  const byId = Object.fromEntries(data.ingredients.map((i) => [i.id, i]));
+  const use = {};
+  data.dishes.forEach((d) => {
+    const sold = n(d.sold), por = n(d.portions) > 0 ? n(d.portions) : 1;
+    if (!sold) return;
+    (d.lines || []).forEach((l) => {
+      const ing = byId[l.ing];
+      if (!ing) return;
+      const net = toBase(l.q, ing.unit) / por * sold;           // cantidad limpia
+      const y = n(ing.yld || 100) / 100;
+      const u = (use[ing.id] ||= { ing, qty: 0, value: 0 });
+      u.qty += y > 0 ? net / y : net;                            // cantidad a comprar
+      u.value += net * netCost(ing);
+    });
+  });
+  return Object.values(use).sort((a, b) => b.value - a.value);
+}
+
+// Clasificación ABC (Pareto) del gasto en ingredientes
+export function abc(usage) {
+  const tot = usage.reduce((s, u) => s + u.value, 0);
+  let acc = 0;
+  return usage.map((u) => {
+    acc += u.value;
+    const cum = tot ? acc / tot : 0;
+    return { ...u, share: tot ? u.value / tot : 0, cum, cls: cum <= 0.8 || u === usage[0] ? "A" : cum <= 0.95 ? "B" : "C" };
+  });
+}
+
+// Food cost teórico de la carta (ponderado por las ventas)
+export function theoreticalFoodCost(rows) {
+  let ing = 0, net = 0;
+  rows.forEach(({ d, c }) => { const s = n(d.sold); ing += c.ingPP * s; net += c.saleNet * s; });
+  return net > 0 ? ing / net : null;
+}
+
+// Food cost REAL por periodo entre dos recuentos de inventario:
+// consumo = inventario inicial + compras − inventario final;  food cost = consumo ÷ ventas sin IVA
+export function periods(data) {
+  const cl = [...(data.closings || [])].sort((a, b) => a.d.localeCompare(b.d));
+  const out = [];
+  for (let i = 1; i < cl.length; i++) {
+    const a = cl[i - 1], b = cl[i];
+    const buys = (data.purchases || []).filter((p) => p.d > a.d && p.d <= b.d).reduce((s, p) => s + purchaseNet(p), 0);
+    const used = n(a.value) + buys - n(b.value);
+    out.push({ from: a.d, to: b.d, start: n(a.value), buys, end: n(b.value), used, sales: n(b.sales), real: n(b.sales) > 0 ? used / n(b.sales) : null });
+  }
+  return out;
+}
