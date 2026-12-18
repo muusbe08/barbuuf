@@ -1,5 +1,24 @@
+# Dependencias y builds
 node_modules/
+.next/
+dist/
+build/
+out/
+
+# Vercel
+.vercel/
+
+# Variables de entorno (nunca se suben)
 .env
 .env*
-.vercel/
+!.env.example
+
+# Herramientas locales
 .claude/
+.playwright-mcp/
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
