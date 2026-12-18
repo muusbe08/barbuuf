@@ -5,10 +5,16 @@ description: Método profesional de escandallo, ingeniería de menú y control d
 
 # Keuken · Bar Buuf — método de cálculo
 
-Fuentes consultadas en GitHub (solo como referencia de criterio; no se ejecutó su código):
-`mohitagw15856/pm-claude-skills` (menu-cost-engineer), `cosmicstack-labs/mercury-agent-skills`
-(menu-engineer, inventory-optimizer), `code-418dotcom/inventory-management-restaurant`,
-`zubair-trabzada/ai-restaurant-claude`, `maludb/kitchen-inventory-basics`, `clawnify/OpenKitchen`.
+Esta Skill es la regla de la casa: si otra Skill da una fórmula distinta, manda esta.
+
+Skills complementarias instaladas en `.claude/skills` (origen y licencia en `THIRD_PARTY.md`):
+- Costo y precio por receta: `menu-cost-engineer`, `costing-a-recipe`, `units-and-yields` (AP/EP, conversiones).
+- Ingeniería de menú: `menu-engineer`.
+- Inventario: `inventory-policy` (ABC/XYZ, stock de seguridad), `inventory-optimizer` (pars, pedidos),
+  `reading-variance` (consumo real vs teórico).
+- Base de datos y personal: `neon-postgres`, `neon-auth`, `supabase-postgres-best-practices`.
+- Animación: `animate`, `improve-animations`, `review-animations`, `animation-performance`, `gsap-*`.
+- Contabilidad: plugin `finance` de Anthropic; `nl-vat-return` y `netherlands-bookkeeping` (solo locales).
 
 ## Escandallo (calc.js → calcDish) — igual que «bar buuf.xlsx»
 - Costo neto ingrediente = precio sin IVA ÷ cantidad ÷ rendimiento.
