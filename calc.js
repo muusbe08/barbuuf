@@ -95,7 +95,9 @@ export function calcDish(d, data) {
   };
 }
 
-// Precio necesario para alcanzar un margen concreto (para el simulador)
+// Raciones que se pueden preparar con el stock actual.
+// Cada línea de receta lleva cantidad limpia; para saber cuánto stock (bruto) gasta se divide entre el
+// rendimiento. Manda el ingrediente que se acaba antes. Devuelve null si el plato no tiene receta.
 export function priceForMargin(costPP, marginPct, vatPct, rounding) {
   const m = n(marginPct) / 100;
   if (m >= 1) return 0;

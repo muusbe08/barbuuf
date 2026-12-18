@@ -1,14 +1,14 @@
 {
   "name": "Bar Buuf · Keuken",
   "short_name": "Bar Buuf",
-  "description": "Keuken de Bar Buuf: ingredientes, recetas, costo por ración, precio de venta con IVA y rentabilidad.",
+  "description": "Keuken de Bar Buuf: escandallo de cada plato, precio con BTW e ingredientes.",
   "lang": "es",
-  "start_url": "/",
+  "start_url": "/#/platos",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f7f3ec",
-  "theme_color": "#15302d",
+  "background_color": "#0e3b33",
+  "theme_color": "#0e3b33",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
