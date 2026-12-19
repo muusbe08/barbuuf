@@ -5,7 +5,7 @@
 //  + Mano de obra              = minutos × costo por minuto   (o % sobre ingredientes)
 //  = COSTO TOTAL DE PRODUCCIÓN → ÷ raciones = costo por ración
 //  Precio recomendado sin IVA  = costo por ración ÷ (1 − margen)
-//  + IVA (BTW 9% comida / 21% alcohol) → se redondea hacia arriba = precio recomendado
+//  + IVA (BTW 9 % comida) → se redondea hacia arriba = precio recomendado
 
 const n = (v) => {
   const x = typeof v === "string" ? parseFloat(v.replace(",", ".")) : +v;
@@ -13,9 +13,46 @@ const n = (v) => {
 };
 export const num = n;
 
-// Unidad en la que se escriben las cantidades de las recetas
-export const smallUnit = (u) => (u === "kg" ? "g" : u === "l" ? "ml" : "ud");
-const toBase = (q, u) => (u === "ud" ? n(q) : n(q) / 1000);
+// Unidades de compra como en cocina: peso (kilo, gramo), líquido (litro, mililitro), piezas
+// (unidad, docena) y envases (caja, saco, botella…). Un envase dice qué trae (packQ + packU),
+// p. ej. «caja de 30 ud» o «botella de 750 ml»; así las recetas pueden usar g, ml o ud.
+export const UNITS = { kg: { f: 1000, k: "m" }, g: { f: 1, k: "m" }, l: { f: 1000, k: "v" }, ml: { f: 1, k: "v" }, ud: { f: 1, k: "u" }, doc: { f: 12, k: "u" } };
+export const PACKS = ["manojo", "caja", "paquete", "bolsa", "saco", "bandeja", "lata", "tarro", "botella", "garrafa"];
+export const BASIC = ["kg", "g", "l", "ml", "ud"];
+// Nombres: [es, es plural, en, en plural, nl, nl plural]
+export const UNIT_NAMES = {
+  kg: ["kg", "kg", "kg", "kg", "kg", "kg"], g: ["g", "g", "g", "g", "g", "g"], l: ["L", "L", "L", "L", "L", "L"], ml: ["ml", "ml", "ml", "ml", "ml", "ml"],
+  ud: ["ud", "ud", "pc", "pcs", "st", "st"], doc: ["docena", "docenas", "dozen", "dozen", "dozijn", "dozijn"],
+  manojo: ["manojo", "manojos", "bunch", "bunches", "bos", "bossen"], caja: ["caja", "cajas", "box", "boxes", "doos", "dozen"],
+  paquete: ["paquete", "paquetes", "pack", "packs", "pak", "pakken"], bolsa: ["bolsa", "bolsas", "bag", "bags", "zak", "zakken"],
+  saco: ["saco", "sacos", "sack", "sacks", "baal", "balen"], bandeja: ["bandeja", "bandejas", "tray", "trays", "bakje", "bakjes"],
+  lata: ["lata", "latas", "tin", "tins", "blik", "blikken"], tarro: ["bote", "botes", "jar", "jars", "pot", "potten"],
+  botella: ["botella", "botellas", "bottle", "bottles", "fles", "flessen"], garrafa: ["garrafa", "garrafas", "jerrycan", "jerrycans", "jerrycan", "jerrycans"],
+};
+export const unitLabel = (u, q = 1, lang = "es") => { const t = UNIT_NAMES[u]; if (!t) return u || ""; const i = { es: 0, en: 2, nl: 4 }[lang] ?? 0; return t[i + (Math.abs(n(q)) === 1 || q === null ? 0 : 1)]; };
+export const isPack = (u) => PACKS.includes(u);
+const I = (x) => (typeof x === "string" ? { unit: x } : x || {});
+// Lo que trae una unidad de compra, en g, ml o ud (k = familia; null si al envase le falta el contenido)
+export function buyBase(x) {
+  const i = I(x);
+  if (UNITS[i.unit]) return UNITS[i.unit];
+  if (isPack(i.unit) && n(i.packQ) > 0 && BASIC.includes(i.packU)) return { f: n(i.packQ) * UNITS[i.packU].f, k: UNITS[i.packU].k };
+  return { f: 1, k: null };
+}
+// Unidades que puede usar una receta con este ingrediente
+export const unitsFor = (x) => {
+  const i = I(x), k = buyBase(i).k;
+  const list = k ? Object.keys(UNITS).filter((u) => UNITS[u].k === k) : [];
+  return UNITS[i.unit] || !i.unit ? list : [...list, i.unit];
+};
+export const smallUnit = (x) => { const i = I(x), k = buyBase(i).k; return k ? { m: "g", v: "ml", u: "ud" }[k] : i.unit || "g"; };
+// Unidad de una línea de receta (las recetas antiguas no la guardan: g, ml o ud)
+export const lineUnit = (l, ing) => (ing && l.u && unitsFor(ing).includes(l.u) ? l.u : smallUnit(ing));
+const unitFactor = (u, ing) => (UNITS[u] ? UNITS[u].f : buyBase(ing).f);
+// Factor para pasar una cantidad de receta a unidades de compra
+export const lineFactor = (lu, ing) => unitFactor(lu, ing) / buyBase(ing).f;
+// Cantidad de la línea expresada en la unidad de compra del ingrediente
+export const toBuyUnit = (q, lu, ing) => n(q) * lineFactor(lu, ing);
 
 // Precio por unidad de compra (€/kg, €/l o €/ud) sin IVA, antes de mermas
 export function unitPrice(ing) {
@@ -50,7 +87,7 @@ export function calcDish(d, data) {
   const byId = data._byId || Object.fromEntries(data.ingredients.map((i) => [i.id, i]));
   const lines = (d.lines || []).map((l) => {
     const ing = byId[l.ing];
-    const cost = ing ? toBase(l.q, ing.unit) * netCost(ing) : 0;
+    const cost = ing ? toBuyUnit(l.q, lineUnit(l, ing), ing) * netCost(ing) : 0;
     return { ...l, ingObj: ing, cost };
   });
   const sub = lines.reduce((s, l) => s + l.cost, 0);
@@ -148,7 +185,7 @@ export function monthlyUsage(data) {
     (d.lines || []).forEach((l) => {
       const ing = byId[l.ing];
       if (!ing) return;
-      const net = toBase(l.q, ing.unit) / por * sold;           // cantidad limpia
+      const net = toBuyUnit(l.q, lineUnit(l, ing), ing) / por * sold;           // cantidad limpia
       const y = n(ing.yld || 100) / 100;
       const u = (use[ing.id] ||= { ing, qty: 0, value: 0 });
       u.qty += y > 0 ? net / y : net;                            // cantidad a comprar

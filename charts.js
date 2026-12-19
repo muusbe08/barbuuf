@@ -2,10 +2,13 @@
 // la skill «dataviz»: marcas finas, extremo redondeado de 4px, separación de 2px, línea de 2px,
 // referencias discontinuas de 1,5px, rejilla tenue, tooltip al pasar/tocar y vista de tabla.
 
+import { L } from "./i18n.js";
+const NODATA = () => `<p class="viz-empty">${L("Sin datos todavía.", "No data yet.", "Nog geen gegevens.")}</p>`;
+
 export const PAL = {
-  s1: "#257de0", s2: "#f47230", s3: "#00b894", s4: "#f2a600",
+  s1: "#c55617", s2: "#257de0", s3: "#00b894", s4: "#f2a600",
   good: "#0aac23", warn: "#fbb315", serious: "#f18a59", bad: "#dc3c3d",
-  ink: "#191919", ink2: "#666666", grid: "#e7e7e7", axis: "#c2c2c2",
+  ink: "#2a1f17", ink2: "#6b5646", grid: "#e7e7e7", axis: "#c2c2c2",
 };
 const STATUS = { ok: PAL.good, warn: PAL.warn, bad: PAL.bad, empty: "#c9c9c9" };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -28,7 +31,7 @@ export function niceTicks(min, max, count = 4) {
 export function card({ id, title, sub = "", wide = false, extra = "" }) {
   return `<section class="chart-card ${wide ? "wide" : ""}" id="${id}">
     <header><div><h3>${esc(title)}</h3>${sub ? `<p>${sub}</p>` : ""}</div>
-    <button class="tbl-btn" type="button" aria-pressed="false" data-tbl>Tabla</button></header>
+    <button class="tbl-btn" type="button" aria-pressed="false" data-tbl>${L("Tabla", "Table", "Tabel")}</button></header>
     <div class="chart-body"></div><div class="chart-table" hidden></div>${extra}</section>`;
 }
 export function wireCards(root) {
@@ -37,7 +40,7 @@ export function wireCards(root) {
       const c = b.closest(".chart-card");
       const on = b.getAttribute("aria-pressed") !== "true";
       b.setAttribute("aria-pressed", on);
-      b.textContent = on ? "Gráfica" : "Tabla";
+      b.textContent = on ? L("Gráfica", "Chart", "Grafiek") : L("Tabla", "Table", "Tabel");
       c.querySelector(".chart-body").hidden = on;
       c.querySelector(".chart-table").hidden = !on;
     })
@@ -83,7 +86,7 @@ function hover(el, getHtml) {
    rows: [{label, value, href?, status?, tipHtml?}]  ·  color: un solo color o «status» */
 export function hbar(sec, { rows, fmt, axisFmt = fmt, color = PAL.s1, target = null, tableHead, tableRow }) {
   const body = sec.querySelector(".chart-body");
-  if (!rows.length) { body.innerHTML = `<p class="viz-empty">Sin datos todavía.</p>`; return; }
+  if (!rows.length) { body.innerHTML = NODATA(); return; }
   const vals = rows.map((r) => r.value).concat(target ? [target.value] : []);
   const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 4);
   const lo = ticks[0], hi = ticks[ticks.length - 1];
@@ -119,10 +122,10 @@ export function hbar(sec, { rows, fmt, axisFmt = fmt, color = PAL.s1, target = n
 }
 
 /* ─── Barra segmentada alta (parte de un todo, ≤ 6 partes) ─── */
-export function stack(sec, { parts, fmt, total, tableHead = ["Parte", "Importe", "Parte del total"] }) {
+export function stack(sec, { parts, fmt, total, tableHead = [L("Parte", "Part", "Deel"), L("Importe", "Amount", "Bedrag"), L("Parte del total", "Share of total", "Aandeel")] }) {
   const body = sec.querySelector(".chart-body");
   const sum = total ?? parts.reduce((s, p) => s + Math.max(0, p.value), 0);
-  if (!(sum > 0)) { body.innerHTML = `<p class="viz-empty">Sin datos todavía.</p>`; return; }
+  if (!(sum > 0)) { body.innerHTML = NODATA(); return; }
   const cols = [PAL.s1, PAL.s2, PAL.s3, PAL.s4, "#ee7fac", "#008a17"];
   const pct = (v) => (Math.max(0, v) / sum) * 100;
   const pctTxt = (v) => Math.round(pct(v)) + " %";
@@ -144,7 +147,7 @@ export function stack(sec, { parts, fmt, total, tableHead = ["Parte", "Importe",
 /* ─── Dispersión: matriz de ingeniería de menú ─── */
 export function scatter(sec, { points, xLine, yLine, fmtX, fmtY, xTitle, yTitle, quad, tableHead, tableRow }) {
   const body = sec.querySelector(".chart-body");
-  if (!points.length) { body.innerHTML = `<p class="viz-empty">Sin datos todavía.</p>`; return; }
+  if (!points.length) { body.innerHTML = NODATA(); return; }
   const W = Math.max(280, body.clientWidth || 600), H = Math.round(Math.min(380, Math.max(260, W * 0.62)));
   const m = { l: 52, r: 16, t: 16, b: 44 };
   const xs = points.map((p) => p.x).concat(xLine), ys = points.map((p) => p.y).concat(yLine);
@@ -183,7 +186,7 @@ export function scatter(sec, { points, xLine, yLine, fmtX, fmtY, xTitle, yTitle,
 export function line(sec, { series, fmtY, fmtX, target = null, tableHead, tableRows }) {
   const body = sec.querySelector(".chart-body");
   const all = series.flatMap((s) => s.points);
-  if (all.length < 1) { body.innerHTML = `<p class="viz-empty">Sin datos todavía.</p>`; return; }
+  if (all.length < 1) { body.innerHTML = NODATA(); return; }
   const W = Math.max(280, body.clientWidth || 600), H = Math.round(Math.min(300, Math.max(200, W * 0.45)));
   const m = { l: 56, r: 64, t: 14, b: 30 };
   const xsv = all.map((p) => +p.x);

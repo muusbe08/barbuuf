@@ -1,40 +1,57 @@
 import { neon } from "@neondatabase/serverless";
-import { createHash } from "node:crypto";
+import { pinOk } from "./_auth.js";
 
-// Guarda todos los datos de Keuken (ajustes, ingredientes y platos) como un único JSON en Neon.
-// Hace falta un código de acceso para leer y guardar: el de la variable APP_PIN o, si no existe,
-// el elegido por el dueño (aquí solo se guarda su huella SHA-256, no el código).
-const sql = neon((process.env.DATABASE_URL || "").replace(/^﻿/, "").trim());
+// Guarda todos los datos de Keuken (ajustes, ingredientes, platos, compras…) como un único JSON en Neon.
+// Cada guardado sube el número de versión: si dos dispositivos guardan a la vez, el segundo recibe 409
+// con la versión actual, fusiona los cambios y vuelve a guardar (no se pierde nada).
+const sql = neon((process.env.DATABASE_URL || "").replace(/^\uFEFF/, "").trim());
 let ready;
 const init = () =>
-  (ready ||= sql`CREATE TABLE IF NOT EXISTS escandallo (
-    id text PRIMARY KEY,
-    data jsonb NOT NULL,
-    updated_at timestamptz NOT NULL DEFAULT now()
-  )`);
-
-const sha = (s) => createHash("sha256").update(String(s)).digest("hex");
-const PIN_HASH = process.env.APP_PIN ? sha(process.env.APP_PIN.trim()) : "1f47ae1f2e358b940827a2a2f9fafeeb34f76ecb15cd38adb98d4d83b1595e8b";
+  (ready ||= (async () => {
+    await sql`CREATE TABLE IF NOT EXISTS escandallo (
+      id text PRIMARY KEY,
+      data jsonb NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`;
+    await sql`ALTER TABLE escandallo ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0`;
+  })());
 const ID = "barbuuf";
+
+export async function readData() {
+  await init();
+  const rows = await sql`SELECT data, ver FROM escandallo WHERE id = ${ID}`;
+  return { data: rows[0]?.data ?? null, v: Number(rows[0]?.ver ?? 0) };
+}
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
-  if (sha((req.headers["x-pin"] || "").trim().toLowerCase()) !== PIN_HASH) return res.status(401).json({ error: "pin" });
+  if (!pinOk(req)) return res.status(401).json({ error: "pin" });
   try {
-    await init();
-    if (req.method === "GET") {
-      const rows = await sql`SELECT data FROM escandallo WHERE id = ${ID}`;
-      return res.status(200).json({ data: rows[0]?.data ?? null });
-    }
+    if (req.method === "GET") return res.status(200).json(await readData());
     if (req.method === "PUT") {
+      await init();
       const data = req.body?.data;
       if (!data || typeof data !== "object" || !Array.isArray(data.ingredients) || !Array.isArray(data.dishes))
         return res.status(400).json({ error: "bad request" });
       const json = JSON.stringify(data);
-      if (json.length > 2_000_000) return res.status(413).json({ error: "too large" });
-      await sql`INSERT INTO escandallo (id, data, updated_at) VALUES (${ID}, ${json}::jsonb, now())
-        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`;
-      return res.status(200).json({ ok: true });
+      if (json.length > 3_000_000) return res.status(413).json({ error: "too large" });
+      const v = req.body?.v;
+      if (typeof v !== "number") {
+        // Versiones antiguas de la app (sin número de versión): guardado directo
+        const r = await sql`INSERT INTO escandallo (id, data, updated_at, ver) VALUES (${ID}, ${json}::jsonb, now(), 1)
+          ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now(), ver = escandallo.ver + 1 RETURNING ver`;
+        return res.status(200).json({ ok: true, v: Number(r[0].ver) });
+      }
+      const up = await sql`UPDATE escandallo SET data = ${json}::jsonb, updated_at = now(), ver = ver + 1
+        WHERE id = ${ID} AND ver = ${v} RETURNING ver`;
+      if (up.length) return res.status(200).json({ ok: true, v: Number(up[0].ver) });
+      const cur = await readData();
+      if (cur.data === null && v === 0) {
+        const ins = await sql`INSERT INTO escandallo (id, data, updated_at, ver) VALUES (${ID}, ${json}::jsonb, now(), 1)
+          ON CONFLICT (id) DO NOTHING RETURNING ver`;
+        if (ins.length) return res.status(200).json({ ok: true, v: 1 });
+      }
+      return res.status(409).json({ conflict: true, ...(await readData()) });
     }
     res.setHeader("Allow", "GET, PUT");
     return res.status(405).end();
