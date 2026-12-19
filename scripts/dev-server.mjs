@@ -14,8 +14,16 @@ import excelKeyH from "../api/excel-key.js";
 import { pinOk, excelKey } from "../api/_auth.js";
 import { buildWorkbook } from "../excel.js";
 import { photoHandler } from "../api/photo.js";
+import { sanitize, review } from "../revisor.js";
+async function revisorMock(req, res) {
+  if (!pinOk(req)) return res.status(401).json({ error: "pin" });
+  if (!store.data) return res.json({ ok: true, empty: true });
+  const fixes = sanitize(store.data, true);
+  if (fixes.length) store = { data: store.data, v: store.v + 1 };
+  return res.json({ ok: true, v: store.v, fixes, issues: review(store.data) });
+}
 const photos = new Map();
-const memPhotos = { get: async (id) => photos.get(id) || null, put: async (id, img) => photos.set(id, img), del: async (id) => photos.delete(id) };
+const memPhotos = { get: async (id, t) => { const p = photos.get(id); return p ? (t && p.thumb) || p.img : null; }, put: async (id, img, thumb) => photos.set(id, { img, thumb }), del: async (id) => photos.delete(id) };
 
 const root = join(fileURLToPath(import.meta.url), "..", "..");
 const port = +process.argv[2] || 8790;
@@ -43,9 +51,10 @@ http.createServer(async (req, res) => {
       return res.send(Buffer.from(buildWorkbook(store.data || {}, req.query.lang || "es")));
     }
     if (u.pathname === "/api/photo") { if (req.method === "PUT") req.body = await body(req); return await photoHandler(req, res, memPhotos); }
+    if (u.pathname === "/api/revisor") return await revisorMock(req, res);
     if (u.pathname === "/api/data") {
       if (!pinOk(req)) return res.status(401).json({ error: "pin" });
-      if (req.method === "GET") return res.json(store);
+      if (req.method === "GET") return res.json(req.query.v !== undefined && String(req.query.v) === String(store.v) && store.data ? { v: store.v, same: true } : store);
       const b = await body(req);
       if (typeof b?.v === "number" && b.v !== store.v) return res.status(409).json({ conflict: true, ...store });
       store = { data: b.data, v: store.v + 1 };

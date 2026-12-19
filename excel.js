@@ -2,6 +2,7 @@
 // nativos de Excel. Funciona igual en el navegador (botón «Descargar Excel») y en el servidor
 // (/api/excel, el Excel conectado que se actualiza con «Actualizar todo»).
 import * as C from "./calc.js";
+import { sanitize, review, usesInventory } from "./revisor.js";
 
 /* ───────────── ZIP (sin compresión) ───────────── */
 const enc = new TextEncoder();
@@ -150,6 +151,8 @@ const drawingXml = (anchors) => `<?xml version="1.0" encoding="UTF-8" standalone
 
 /* ───────────── Contenido del libro ───────────── */
 export function buildWorkbook(data, lang = "es") {
+  data = JSON.parse(JSON.stringify(data || {}));
+  sanitize(data, true); // el Excel siempre sale con los datos revisados
   const T = (es, en, nl) => (lang === "en" ? en : lang === "nl" ? nl : es);
   const tr = data.tr || {};
   const u = (s) => { const k = String(s || "").replace(/\s+/g, " ").trim(); return (k && tr[k]?.[lang]) || s || ""; };
@@ -255,8 +258,6 @@ export function buildWorkbook(data, lang = "es") {
   const kv = (k, v, s) => shS.rows.push([{ v: k, s: S.txt }, { v, s }]);
   kv(T("Platos", "Dishes", "Gerechten"), rowsD.length, S.num);
   kv(T("Ingredientes", "Ingredients", "Ingrediënten"), ings.length, S.num);
-  kv(T("Ventas al mes (IVA incl.)", "Monthly sales (incl. VAT)", "Omzet per maand (incl. btw)"), t.gross, S.eur);
-  kv(T("Ventas al mes sin IVA", "Monthly sales excl. VAT", "Omzet per maand excl. btw"), t.net, S.eur);
   kv(T("Beneficio de la carta al mes", "Menu profit per month", "Menuwinst per maand"), t.profit, S.eur);
   kv(T("Food cost teórico", "Theoretical food cost", "Theoretische food cost"), fcT ?? (withRec.length ? withRec.reduce((s, r) => s + r.c.foodCost, 0) / withRec.length : 0), S.pct);
   kv(T("Food cost objetivo", "Target food cost", "Doel food cost"), C.num(cfg.foodCostTarget) / 100, S.pct);
@@ -275,7 +276,40 @@ export function buildWorkbook(data, lang = "es") {
   const per1 = C.costPerMinute(cfg);
   [[T("IVA comida (BTW)", "Food VAT (BTW)", "Btw voeding"), vat / 100, S.pct], [T("Margen de beneficio general", "General profit margin", "Algemene winstmarge"), C.num(cfg.margin) / 100, S.pct], [T("Food cost objetivo", "Target food cost", "Doel food cost"), C.num(cfg.foodCostTarget) / 100, S.pct], [T("Varios y condimentos", "Sundries & seasoning", "Diversen en kruiden"), C.num(cfg.misc) / 100, S.pct], [T("Redondeo del precio", "Price rounding", "Prijsafronding"), C.num(cfg.rounding), S.eur], [T("Mano de obra", "Labour", "Arbeid"), cfg.laborMethod === "pct" ? T("% sobre ingredientes", "% of ingredients", "% van ingrediënten") : T("Por minutos", "Per minute", "Per minuut"), S.txt], [T("Costo mensual del personal de cocina", "Monthly kitchen staff cost", "Maandelijkse personeelskosten keuken"), C.num(cfg.staffCost), S.eur], [T("Horas trabajadas al mes", "Hours worked per month", "Gewerkte uren per maand"), C.num(cfg.staffHours), S.num], [T("Tiempo productivo", "Productive time", "Productieve tijd"), C.num(cfg.productive) / 100, S.pct], [T("Costo por minuto de cocina", "Kitchen cost per minute", "Keukenkosten per minuut"), per1, S.eur3], [T("% mano de obra sobre ingredientes", "Labour % of ingredients", "Arbeid % van ingrediënten"), C.num(cfg.laborPct) / 100, S.pct]].forEach(([k, v, s]) => shA.rows.push([{ v: k, s: S.txt }, { v, s }]));
 
-  sheets.push(shS, shD, shE, shI, shA);
+  /* Hoja Revisión: lo que encontró el revisor automático */
+  const issues = review(data);
+  kv(T("Avisos del revisor automático", "Automatic reviewer warnings", "Meldingen van de automatische controle"), issues.filter((i) => i.lvl !== "info").length, S.num);
+  const shR = { name: T("Revisión", "Review", "Controle"), cols: [14, 34, 70], rows: [], tab: "FFC55617" };
+  shR.rows.push([{ v: `${name} · ${T("Revisión automática", "Automatic review", "Automatische controle")}`, s: S.title }]);
+  shR.rows.push([{ v: T(`Revisado el ${today}. Se actualiza solo cada vez que se abre o se actualiza este Excel.`, `Checked on ${today}. It updates itself every time this Excel is opened or refreshed.`, `Gecontroleerd op ${today}. Wordt vanzelf bijgewerkt bij elke keer openen of vernieuwen.`), s: S.sub }]);
+  shR.rows.push([T("Estado", "Status", "Status"), T("Qué", "What", "Wat"), T("Detalle", "Detail", "Detail")].map(H));
+  const LV = { bad: T("✕ Urgente", "✕ Urgent", "✕ Dringend"), warn: T("! Revisar", "! Check", "! Controleren"), info: T("· Nota", "· Note", "· Notitie") };
+  issues.forEach((i) => shR.rows.push([{ v: LV[i.lvl], s: S.bold }, u(i.who), i.msg[lang] || i.msg.es]));
+  if (!issues.length) shR.rows.push([{ v: T("✓ Todo en orden", "✓ All good", "✓ Alles in orde"), s: S.bold }, T("No hay nada que revisar.", "Nothing to check.", "Niets te controleren.")]);
+
+  /* Hoja Inventario (solo si se usa) */
+  let shV = null;
+  if (usesInventory(data)) {
+    shV = { name: T("Inventario", "Inventory", "Voorraad"), cols: [30, 12, 11, 11, 14, 14, 16], freeze: 3, rows: [], heights: { 2: 30 } };
+    shV.rows.push([{ v: `${name} · ${T("Inventario", "Inventory", "Voorraad")}`, s: S.title }]);
+    shV.rows.push([{ v: T("Valor = stock × costo por unidad de compra sin IVA.", "Value = stock × cost per purchase unit excl. VAT.", "Waarde = voorraad × kosten per inkoopeenheid excl. btw."), s: S.sub }]);
+    shV.rows.push([T("Ingrediente", "Ingredient", "Ingrediënt"), T("Unidad", "Unit", "Eenheid"), T("Stock", "Stock", "Voorraad"), T("Mínimo", "Minimum", "Minimum"), T("Costo / unidad", "Cost / unit", "Kosten / eenheid"), T("Valor", "Value", "Waarde"), T("Estado", "Status", "Status")].map(H));
+    const inv = ings.filter((i) => i.stock !== undefined && i.stock !== null && i.stock !== "");
+    inv.forEach((i, k) => {
+      const r = 3 + k, st = C.num(i.stock), par = C.num(i.par);
+      shV.rows.push([{ v: u(i.name), s: S.bold }, unitN(i.unit), { v: st, s: S.num }, par ? { v: par, s: S.num } : "", { v: C.unitPrice(i), s: S.eur3 }, { f: `${ref(2, r)}*${ref(4, r)}`, v: st * C.unitPrice(i), s: S.eur },
+        par && st < par ? T("! Pedir", "! Reorder", "! Bestellen") : T("✓ Bien", "✓ OK", "✓ Goed")]);
+    });
+    if (inv.length) shV.rows.push([{ v: T("Valor total", "Total value", "Totale waarde"), s: S.totTxt }, ...Array(4).fill({ v: "", s: S.totTxt }), { f: `SUM(${ref(5, 3)}:${ref(5, 2 + inv.length)})`, v: inv.reduce((a, i) => a + C.num(i.stock) * C.unitPrice(i), 0), s: S.totEur }]);
+    const buys = [...(data.purchases || [])].sort((a, b) => String(b.d).localeCompare(String(a.d)));
+    if (buys.length) {
+      shV.rows.push([], [{ v: T("Compras registradas", "Recorded purchases", "Geregistreerde inkopen"), s: S.sec }]);
+      shV.rows.push([T("Fecha", "Date", "Datum"), T("Ingrediente", "Ingredient", "Ingrediënt"), T("Cantidad", "Quantity", "Hoeveelheid"), T("Unidad", "Unit", "Eenheid"), T("Importe sin IVA", "Amount excl. VAT", "Bedrag excl. btw")].map(H));
+      buys.forEach((p) => { const i = byId[p.ing]; shV.rows.push([p.d, u(i?.name), { v: C.num(p.qty), s: S.num }, unitN(i?.unit), { v: C.purchaseNet(p), s: S.eur }]); });
+    }
+  }
+
+  sheets.push(shS, shR, shD, shE, shI, ...(shV ? [shV] : []), shA);
 
   /* ── Empaquetar ── */
   const files = [];

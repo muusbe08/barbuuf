@@ -2,6 +2,7 @@ import { SEED } from "./seed.js";
 import * as C from "./calc.js";
 import * as V from "./charts.js";
 import { LOGO_W, LOGO_H, LOGO_PATHS } from "./logo.js";
+import * as R from "./revisor.js";
 import { L, U, want, LANGS, lang, setLang, initTranslations, eur, eur3, eur0, pct, pct0, numL, numTxt, fmtDate, dNum, shortDate, unitName, unitLong, locale } from "./i18n.js";
 
 /* ───────────────────────── Datos y guardado ─────────────────────────
@@ -9,7 +10,7 @@ import { L, U, want, LANGS, lang, setLang, initTranslations, eur, eur3, eur0, pc
    Cada guardado lleva el número de versión de la nube: si otro dispositivo guardó antes, se
    fusionan los cambios plato a plato e ingrediente a ingrediente y se vuelve a guardar. */
 const LS = "barbuuf-data", LS_DIRTY = "barbuuf-dirty", LS_PIN = "barbuuf-pin", LS_BASE = "barbuuf-base", LS_VER = "barbuuf-ver";
-const COLL = ["ingredients", "dishes", "purchases", "closings"];
+const COLL = ["ingredients", "dishes", "purchases", "moves", "closings"];
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const J = (o) => JSON.stringify(o);
 
@@ -28,6 +29,7 @@ function loadLocal() {
   return fix(clone(SEED));
 }
 let data = loadLocal();
+R.sanitize(data, true);
 let base = (() => { try { return JSON.parse(localStorage.getItem(LS_BASE)); } catch { return null; } })();
 let ver = +localStorage.getItem(LS_VER) || 0;
 let syncState = "local"; // ok | saving | offline | local | pin
@@ -37,7 +39,9 @@ const persist = () => localStorage.setItem(LS, J(data));
 const persistBase = () => { localStorage.setItem(LS_BASE, J(base)); localStorage.setItem(LS_VER, String(ver)); };
 
 function save() {
+  R.sanitize(data);
   data.updatedAt = Date.now();
+  scheduleReview();
   persist();
   localStorage.setItem(LS_DIRTY, "1");
   setSync("saving");
@@ -135,8 +139,9 @@ async function pull() {
   if (pulling || pushing) return;
   pulling = true;
   try {
-    const r = await api("GET");
+    const r = await api("GET", null, base && ver ? `/api/data?v=${ver}` : "/api/data");
     unlock();
+    if (r.same) { if (isDirty()) { pulling = false; await push(); } else setSync("ok"); return; }
     if (!r.data) { ver = r.v || 0; base = null; pulling = false; await push(); return; }                       // nube vacía: se suben los datos de aquí
     if (r.v === ver && base) { if (isDirty()) push(); else setSync("ok"); return; }
     let changed;
@@ -144,9 +149,10 @@ async function pull() {
       changed = applyInPlace(fix(clone(r.data)));
       base = fix(clone(r.data)); ver = r.v; persistBase(); persist();
     } else changed = absorb(r.data, r.v);
+    if (R.sanitize(data, true).length) changed = true;
     if (J(data) !== J(base)) { localStorage.setItem(LS_DIRTY, "1"); pulling = false; await push(); }
     else { localStorage.removeItem(LS_DIRTY); setSync("ok"); }
-    if (changed) refresh();
+    if (changed) { refresh(); scheduleReview(); }
   } catch (e) {
     if (e.pin) { setSync("pin"); askPin(pinTried); }
     else setSync(["127.0.0.1", "localhost"].includes(location.hostname) ? "local" : "offline");
@@ -299,6 +305,7 @@ function setSync(s) {
   b.classList.toggle("err", s === "offline" || s === "pin");
   b.classList.toggle("ok", s === "ok");
 }
+$("#rev").addEventListener("click", () => { if (location.hash.startsWith("#/resumen") || !location.hash || location.hash === "#/") $("#revision")?.scrollIntoView({ behavior: "smooth", block: "start" }); else { go("#/resumen"); setTimeout(() => $("#revision")?.scrollIntoView({ block: "start" }), 60); } });
 $("#sync").addEventListener("click", () => {
   if (syncState === "pin") return askPin();
   if (syncState === "offline") toast(L("Los cambios están guardados en este dispositivo y se subirán al volver la conexión.", "Changes are saved on this device and will upload when you are back online.", "Wijzigingen staan op dit apparaat en worden geüpload zodra je weer online bent."));
@@ -306,6 +313,31 @@ $("#sync").addEventListener("click", () => {
   else toast(L("Todo está guardado en la nube y en todos los dispositivos.", "Everything is saved in the cloud and on every device.", "Alles is opgeslagen in de cloud en op alle apparaten."));
   pull();
 });
+
+/* ───────────────────────── Revisor automático ─────────────────────────
+   Revisa todos los datos después de cada cambio (de este teléfono, de otro o del Excel) y arregla
+   lo que es seguro arreglar. Lo que necesita una persona sale en el Panel y en la hoja «Revisión». */
+let issues = [], revT;
+function scheduleReview() { clearTimeout(revT); revT = setTimeout(runReview, 350); }
+function runReview() {
+  issues = R.review(data);
+  const b = $("#rev");
+  if (!b) return;
+  const n = issues.filter((i) => i.lvl !== "info").length, bad = issues.some((i) => i.lvl === "bad");
+  b.classList.toggle("bad", bad);
+  b.classList.toggle("warn", !bad && n > 0);
+  b.querySelector(".rev-n").textContent = n ? String(n) : "✓";
+  const tx = n ? L(`Revisor: ${n} ${n === 1 ? "aviso" : "avisos"}`, `Reviewer: ${n} ${n === 1 ? "warning" : "warnings"}`, `Controle: ${n} ${n === 1 ? "melding" : "meldingen"}`) : L("Revisor: todo en orden", "Reviewer: all good", "Controle: alles in orde");
+  b.title = tx; b.setAttribute("aria-label", tx);
+  if (current.page === "resumen" || current.page === "") { const box = $("#revList"); if (box) box.innerHTML = issuesHTML(); }
+}
+const LVL_IC = { bad: "✕", warn: "!", info: "·" };
+function issuesHTML(max = 12) {
+  const list = issues.filter((i) => i.lvl !== "info");
+  if (!list.length) return `<div class="rev-ok"><b>✓ ${L("Todo en orden", "All good", "Alles in orde")}</b> ${L("El revisor automático no encontró nada que arreglar.", "The automatic reviewer found nothing to fix.", "De automatische controle vond niets om te verbeteren.")}</div>`;
+  return list.slice(0, max).map((i) => `<a class="alert" href="${i.href}"><span class="a-ic ${i.lvl}">${LVL_IC[i.lvl]}</span><span><b>${esc(U(i.who))}</b> ${esc(i.msg[lang] || i.msg.es)}</span></a>`).join("")
+    + (list.length > max ? `<p class="small muted">${L(`Y ${list.length - max} más en la hoja «Revisión» del Excel.`, `And ${list.length - max} more in the Excel “Review” sheet.`, `En nog ${list.length - max} in het Excel-blad “Controle”.`)}</p>` : "");
+}
 
 /* ───────────────────────── Utilidades ───────────────────────── */
 function $(s, el = document) { return el.querySelector(s); }
@@ -367,7 +399,8 @@ const QUAD_ICON = { star: "★", horse: "▲", puzzle: "◆", dog: "▼" };
 const STATUS_TXT = () => ({ ok: L("Rentable", "Profitable", "Winstgevend"), warn: L("Justo", "Tight", "Krap"), bad: L("Poco rentable", "Low profit", "Weinig winst"), empty: L("Sin receta", "No recipe", "Geen recept") });
 
 // Campos editables: data-k="campo" data-t="num|opt|text"; data-tr = se traduce al terminar de escribir
-function bind(root, obj, onChange) {
+// live = false: formularios de hojas (objeto temporal) que no guardan nada hasta pulsar «Guardar»
+function bind(root, obj, onChange, live = true) {
   root.addEventListener("input", (e) => {
     const el = e.target.closest("[data-k]");
     if (!el || el.closest("[data-skip]")) return;
@@ -376,7 +409,7 @@ function bind(root, obj, onChange) {
     if (t === "num") v = C.num(v);
     if (t === "opt") v = String(v).trim() === "" ? null : C.num(v);
     obj[k] = v;
-    save();
+    if (live) save();
     onChange?.(k);
   });
   root.addEventListener("change", (e) => {
@@ -391,7 +424,7 @@ function bind(root, obj, onChange) {
     if (b.dataset.t === "num") v = C.num(v);
     obj[k] = v;
     $$(`[data-seg="${k}"]`, root).forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", x === b); });
-    save();
+    if (live) save();
     onChange?.(k);
   });
 }
@@ -434,7 +467,7 @@ const view = $("#view");
 let current = { page: "", id: "" };
 let cleanup = null;
 let needsRender = false;
-const isEditing = () => ["plato", "ing", "ajustes", "recuento"].includes(current.page) || !!$(".sheet-wrap");
+const isEditing = () => ["plato", "ing", "ajustes"].includes(current.page) || !!$(".sheet-wrap") || !!$(".ph-editor");
 const typing = () => { const a = document.activeElement; return !!a && view.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName); };
 let rT;
 // Vuelve a pintar la pantalla con datos nuevos (de otro dispositivo o traducciones) sin molestar
@@ -449,7 +482,7 @@ function refresh() {
 }
 view.addEventListener("focusout", () => setTimeout(() => { if (needsRender && !typing() && !isEditing()) { needsRender = false; refresh(); } }, 50));
 
-const TABS = () => ({ resumen: L("Panel", "Dashboard", "Overzicht"), platos: L("Platos", "Dishes", "Gerechten"), ingredientes: L("Ingredientes", "Ingredients", "Ingrediënten"), escandallo: L("Escandallo", "Costing", "Kostprijs"), ajustes: L("Ajustes", "Settings", "Instellingen") });
+const TABS = () => ({ resumen: L("Panel", "Dashboard", "Overzicht"), platos: L("Platos", "Dishes", "Gerechten"), ingredientes: L("Ingredientes", "Ingredients", "Ingrediënten"), inventario: L("Inventario", "Inventory", "Voorraad"), escandallo: L("Escandallo", "Costing", "Kostprijs"), ajustes: L("Ajustes", "Settings", "Instellingen") });
 function paintChrome() {
   $$("[data-t]").forEach((el) => (el.textContent = TABS()[el.dataset.t]));
   $$("[data-langs]").forEach((b) => (b.innerHTML = langsHTML()));
@@ -480,7 +513,7 @@ function render() {
   current = { page, id: decodeURIComponent(id) };
   const tab = { plato: "platos", ing: "ingredientes" }[page] || page;
   $$(".tabs a").forEach((a) => { a.classList.toggle("on", a.dataset.tab === tab); a.toggleAttribute("aria-current", a.dataset.tab === tab); });
-  const fn = { resumen: vResumen, platos: vPlatos, plato: vPlato, ingredientes: vIngredientes, ing: vIng, escandallo: vEscandallo, ajustes: vAjustes }[page] || vResumen;
+  const fn = { resumen: vResumen, platos: vPlatos, plato: vPlato, ingredientes: vIngredientes, ing: vIng, inventario: vInventario, escandallo: vEscandallo, ajustes: vAjustes }[page] || vResumen;
   fn(current.id);
   if (prev.page !== page || prev.id !== current.id) window.scrollTo(0, 0);
 }
@@ -532,45 +565,30 @@ function vResumen() {
   const sold = rows.filter((r) => C.num(r.d.sold) > 0);
   const t = monthTotals(sold);
   const fcT = C.theoreticalFoodCost(sold) ?? (rows.length ? rows.reduce((s, r) => s + r.c.foodCost, 0) / rows.length : 0);
-  const bad = rows.filter((r) => r.c.status === "bad" || (r.c.hasMenu && r.c.diff < -0.004));
-  const ups = priceAlerts();
-  const me = C.menuEngineering(rows);
-  const Q = QUAD();
-
-  const alerts = [
-    ...bad.map(({ d, c }) => `<a class="alert" href="#/plato/${d.id}"><span class="a-ic bad">${ICON.warn}</span><span><b>${esc(dName(d))}</b> ${c.hasMenu && c.diff < -0.004
-      ? L(`se cobra a ${eur(c.sale)}; el precio recomendado es ${eur(c.recommended)}.`, `is sold at ${eur(c.sale)}; the recommended price is ${eur(c.recommended)}.`, `kost ${eur(c.sale)}; de adviesprijs is ${eur(c.recommended)}.`)
-      : L(`tiene un margen del ${pct(c.realMargin)} (objetivo ${pct(c.margin)}).`, `has a ${pct(c.realMargin)} margin (target ${pct(c.margin)}).`, `heeft een marge van ${pct(c.realMargin)} (doel ${pct(c.margin)}).`)}</span></a>`),
-    ...ups.map(({ i, ch }) => `<a class="alert" href="#/ing/${i.id}"><span class="a-ic warn">${ICON.up}</span><span><b>${esc(iName(i))}</b> ${L(`ha subido un ${pct(ch)} en la última compra.`, `went up ${pct(ch)} in the last purchase.`, `is bij de laatste inkoop ${pct(ch)} duurder geworden.`)}</span></a>`),
-  ].filter(Boolean);
+  const avgProfit = rows.length ? rows.reduce((s, r) => s + r.c.profit, 0) / rows.length : 0;
+  const best = [...rows].sort((a, b) => b.c.profit - a.c.profit)[0];
+  const inv = R.usesInventory(data);
+  const low = data.ingredients.filter((i) => C.belowPar(i)).length;
 
   view.innerHTML = `
     ${demoBanner()}
     <div class="page-head"><div><h1>${L("Panel de control", "Dashboard", "Overzicht")}</h1>
-      <p class="lead">${esc(cfg.name || "Bar Buuf")} · ${L(`Estimación mensual según las raciones vendidas al mes de cada plato. Precios con IVA (BTW) ${numL(cfg.vatFood)} %.`, `Monthly estimate based on the portions each dish sells per month. Prices incl. ${numL(cfg.vatFood)}% VAT (BTW).`, `Maandschatting op basis van de verkochte porties per gerecht. Prijzen incl. ${numL(cfg.vatFood)}% btw.`)}</p></div></div>
+      <p class="lead">${esc(cfg.name || "Bar Buuf")} · ${L(`Costos y precios de la carta al día. Precios con IVA (BTW) ${numL(cfg.vatFood)} %.`, `Menu costs and prices, up to date. Prices incl. ${numL(cfg.vatFood)}% VAT (BTW).`, `Kosten en prijzen van de kaart, actueel. Prijzen incl. ${numL(cfg.vatFood)}% btw.`)}</p></div></div>
     <div class="kpis">
-      ${kpi(L("Ventas al mes (IVA incl.)", "Monthly sales (incl. VAT)", "Omzet per maand (incl. btw)"), eur0(t.gross), `${numL(t.units)} ${L("raciones", "portions", "porties")} · ${eur0(t.net)} ${L("sin IVA", "excl. VAT", "excl. btw")}`)}
-      ${kpi(L("Beneficio de la carta al mes", "Menu profit per month", "Menuwinst per maand"), eur0(t.profit), t.net ? L(`${pct(t.profit / t.net)} de las ventas sin IVA`, `${pct(t.profit / t.net)} of sales excl. VAT`, `${pct(t.profit / t.net)} van de omzet excl. btw`) : L("Añade ventas a tus platos", "Add sales to your dishes", "Voeg verkopen toe aan je gerechten"))}
       ${kpi(L("Food cost teórico", "Theoretical food cost", "Theoretische food cost"), pct(fcT), `<span class="tx tx-${fcStatus(fcT, cfg)}">${fcStatus(fcT, cfg) === "ok" ? L("✓ dentro del objetivo", "✓ within target", "✓ binnen doel") : L("! por encima del objetivo", "! above target", "! boven doel")} ${numL(cfg.foodCostTarget)} %</span>`)}
+      ${kpi(L("Beneficio medio por ración", "Average profit per portion", "Gemiddelde winst per portie"), eur(avgProfit), best ? L(`El que más deja: ${esc(dName(best.d))}`, `Top earner: ${esc(dName(best.d))}`, `Levert het meest op: ${esc(dName(best.d))}`) : L("Crea un plato con receta", "Create a dish with a recipe", "Maak een gerecht met recept"))}
       ${kpi(L("Platos con receta", "Dishes with a recipe", "Gerechten met recept"), String(rows.length), L(`${data.ingredients.length} ingredientes registrados`, `${data.ingredients.length} ingredients recorded`, `${data.ingredients.length} ingrediënten geregistreerd`))}
+      ${inv ? kpi(L("Valor del inventario", "Inventory value", "Voorraadwaarde"), eur0(R.stockValue(data)), low ? `<span class="tx tx-warn">! ${L(`${low} por debajo del mínimo`, `${low} below minimum`, `${low} onder minimum`)}</span>` : `<span class="tx tx-ok">✓ ${L("stock suficiente", "enough stock", "genoeg voorraad")}</span>`)
+        : kpi(L("Inventario", "Inventory", "Voorraad"), L("Opcional", "Optional", "Optioneel"), `<a href="#/inventario">${L("Empezar a usarlo", "Start using it", "Begin ermee")}</a>`)}
     </div>
-    ${alerts.length ? `<h2>${L("Para revisar", "To review", "Te controleren")}</h2><div class="alerts">${alerts.join("")}</div>` : ""}
+    <h2 id="revision">${L("Revisor automático", "Automatic reviewer", "Automatische controle")}</h2>
+    <p class="small muted rev-sub">${L("Revisa la app sola después de cada cambio, en el teléfono, en el ordenador y en el Excel, y arregla lo que es seguro arreglar. Esto es lo que necesita una persona:", "It checks the app by itself after every change, on the phone, the computer and in Excel, and fixes what is safe to fix. This is what needs a person:", "Controleert de app vanzelf na elke wijziging, op telefoon, computer en in Excel, en herstelt wat veilig kan. Dit heeft een mens nodig:")}</p>
+    <div class="alerts" id="revList">${issuesHTML()}</div>
     <div class="grid-charts">
       ${V.card({ id: "chProfit", title: L("Beneficio por ración", "Profit per portion", "Winst per portie"), sub: L("Precio sin IVA menos costo de producción (ingredientes + cocina).", "Price excl. VAT minus production cost (ingredients + kitchen).", "Prijs excl. btw min productiekosten (ingrediënten + keuken).") })}
       ${V.card({ id: "chFc", title: L("Food cost por plato", "Food cost per dish", "Food cost per gerecht"), sub: L(`Ingredientes ÷ precio sin IVA. Línea: objetivo ${numL(cfg.foodCostTarget)} %.`, `Ingredients ÷ price excl. VAT. Line: target ${numL(cfg.foodCostTarget)}%.`, `Ingrediënten ÷ prijs excl. btw. Lijn: doel ${numL(cfg.foodCostTarget)}%.`) })}
-      ${V.card({ id: "chMenu", title: L("Ingeniería de menú", "Menu engineering", "Menu-engineering"), sub: L("Popularidad (raciones al mes) frente a margen de contribución por ración. Toca un punto para abrir el plato.", "Popularity (portions per month) versus contribution margin per portion. Tap a dot to open the dish.", "Populariteit (porties per maand) tegenover contributiemarge per portie. Tik op een punt om het gerecht te openen."), wide: true })}
-      ${V.card({ id: "chEuro", title: L("¿A dónde va cada euro que cobras?", "Where does each euro you charge go?", "Waar gaat elke euro die je ontvangt naartoe?"), sub: sold.length ? L("Ventas del mes con IVA, repartidas.", "Monthly sales incl. VAT, split up.", "Maandomzet incl. btw, verdeeld.") : L("Media de un plato de la carta.", "Average of one dish on the menu.", "Gemiddelde van één gerecht op de kaart.") })}
-      ${V.card({ id: "chAbc", title: L("Ingredientes que más gasto generan", "Ingredients that cost you most", "Ingrediënten die het meest kosten"), sub: L("Consumo teórico al mes. A = el 80 % del gasto: vigílalos a diario.", "Theoretical monthly usage. A = 80% of spend: watch them daily.", "Theoretisch verbruik per maand. A = 80% van de uitgaven: dagelijks in de gaten houden.") })}
+      ${V.card({ id: "chEuro", title: L("¿A dónde va cada euro que cobras?", "Where does each euro you charge go?", "Waar gaat elke euro die je ontvangt naartoe?"), sub: L("Media de un plato de la carta.", "Average of one dish on the menu.", "Gemiddelde van één gerecht op de kaart.") })}
     </div>
-    <h2>${L("Qué hacer con cada plato", "What to do with each dish", "Wat te doen met elk gerecht")}</h2>
-    ${me.items.length ? `<div class="card flush"><table class="dtable me">
-      <thead><tr><th>${L("Plato", "Dish", "Gerecht")}</th><th class="num">${L("Rac./mes", "Portions/mo", "Porties/mnd")}</th><th class="num">Mix</th><th class="num">${L("MC/ración", "CM/portion", "CM/portie")}</th><th>${L("Clase", "Class", "Klasse")}</th></tr></thead>
-      <tbody>${me.items.sort((a, b) => b.cm * b.sold - a.cm * a.sold).map((r) => `<tr>
-        <td><a href="#/plato/${r.d.id}">${esc(dName(r.d))}</a><div class="me-tip">${Q[r.quad][1]}</div></td>
-        <td class="num">${numL(r.sold)}</td><td class="num">${pct0(r.mix)}</td><td class="num">${eur(r.cm)}</td>
-        <td><span class="quad q-${r.quad}">${QUAD_ICON[r.quad]} ${Q[r.quad][0]}</span></td></tr>`).join("")}</tbody></table></div>
-      <p class="small muted">${L(`Método Kasavana-Smith: popular = vende al menos el 70 % de la cuota media; rentable = margen de contribución (precio sin IVA − ingredientes) por encima de la media ponderada (${eur(me.cmLine)}).`, `Kasavana-Smith method: popular = sells at least 70% of the average share; profitable = contribution margin (price excl. VAT − ingredients) above the weighted average (${eur(me.cmLine)}).`, `Kasavana-Smith-methode: populair = verkoopt minstens 70% van het gemiddelde aandeel; winstgevend = contributiemarge (prijs excl. btw − ingrediënten) boven het gewogen gemiddelde (${eur(me.cmLine)}).`)}</p>`
-      : `<div class="empty-state card"><b>${L("Falta saber cuánto vendes", "Sales are missing", "Verkoopcijfers ontbreken")}</b>${L("Pon las «raciones vendidas al mes» en cada plato para clasificar la carta en Estrellas, Caballos, Enigmas y Perros.", "Enter the “portions sold per month” on each dish to classify the menu into Stars, Plowhorses, Puzzles and Dogs.", "Vul bij elk gerecht de “verkochte porties per maand” in om de kaart in te delen in Sterren, Werkpaarden, Puzzels en Honden.")}</div>`}
     <div class="actions"><a class="btn primary" href="#/platos">${L("Ver platos", "View dishes", "Gerechten bekijken")}</a><a class="btn" href="#/escandallo">${L("Ver el escandallo", "View the costing", "Kostprijs bekijken")}</a></div>`;
   wireDemo();
 
@@ -589,26 +607,11 @@ function vResumen() {
     tableHead: [L("Plato", "Dish", "Gerecht"), L("Ingredientes/ración", "Ingredients/portion", "Ingrediënten/portie"), L("Precio sin IVA", "Price excl. VAT", "Prijs excl. btw"), "Food cost", L("Estado", "Status", "Status")],
     tableRow: (r, i) => { const { d, c } = byFc[i]; const st = fcStatus(c.foodCost, cfg); return [esc(dName(d)), eur(c.ingPP), eur(c.saleNet), pct(c.foodCost), st === "ok" ? L("✓ Bien", "✓ Good", "✓ Goed") : st === "warn" ? L("! Justo", "! Tight", "! Krap") : L("✕ Alto", "✕ High", "✕ Hoog")]; },
   });
-  V.scatter($("#chMenu"), {
-    points: me.items.map((r) => { const n = dName(r.d); return { label: n, short: n.length > 22 ? n.slice(0, 20) + "…" : n, x: r.sold, y: r.cm, href: "#/plato/" + r.d.id,
-      tipHtml: `<b>${esc(n)}</b><br>${numL(r.sold)} ${L("raciones/mes", "portions/month", "porties/maand")} (${pct0(r.mix)})<br>${L("Margen de contribución", "Contribution margin", "Contributiemarge")} ${eur(r.cm)}<br><b>${QUAD_ICON[r.quad]} ${Q[r.quad][0]}</b>` }; }),
-    xLine: me.popLine, yLine: me.cmLine, fmtX: (v) => numL(v), fmtY: eur0,
-    xTitle: L("Raciones vendidas al mes", "Portions sold per month", "Verkochte porties per maand"), yTitle: L("Margen de contribución €", "Contribution margin €", "Contributiemarge €"),
-    quad: { tr: `★ ${L("Estrellas", "Stars", "Sterren")}`, tl: `◆ ${L("Enigmas", "Puzzles", "Puzzels")}`, br: `▲ ${L("Caballos", "Plowhorses", "Werkpaarden")}`, bl: `▼ ${L("Perros", "Dogs", "Honden")}` },
-    tableHead: [L("Plato", "Dish", "Gerecht"), L("Rac./mes", "Portions/mo", "Porties/mnd"), L("MC/ración", "CM/portion", "CM/portie"), L("Clase", "Class", "Klasse")],
-    tableRow: (p, i) => { const r = me.items[i]; return [esc(dName(r.d)), numL(r.sold), eur(r.cm), Q[r.quad][0]]; },
-  });
-  const basis = sold.length ? t : (() => { const n = rows.length || 1; return rows.reduce((s, { c }) => { s.ing += c.ingPP / n; s.lab += c.laborPP / n; s.profit += c.profit / n; s.vat += c.vatAmount / n; return s; }, { ing: 0, lab: 0, profit: 0, vat: 0 }); })();
+  const n = rows.length || 1;
+  const basis = rows.reduce((s, { c }) => { s.ing += c.ingPP / n; s.lab += c.laborPP / n; s.profit += c.profit / n; s.vat += c.vatAmount / n; return s; }, { ing: 0, lab: 0, profit: 0, vat: 0 });
   V.stack($("#chEuro"), {
     parts: [{ label: L("Ingredientes", "Ingredients", "Ingrediënten"), value: basis.ing }, { label: L("Mano de obra", "Labour", "Arbeid"), value: basis.lab }, { label: L("Beneficio de la carta", "Menu profit", "Menuwinst"), value: Math.max(0, basis.profit) }, { label: L("IVA (Hacienda)", "VAT (tax office)", "Btw (Belastingdienst)"), value: basis.vat }],
-    fmt: sold.length ? eur0 : eur,
-  });
-  const abc = C.abc(C.monthlyUsage(data)).slice(0, 10);
-  V.hbar($("#chAbc"), {
-    rows: abc.map((u) => ({ label: `${u.cls} · ${iName(u.ing)}`, value: u.value, href: "#/ing/" + u.ing.id, tipHtml: `<b>${esc(iName(u.ing))}</b> (${L("clase", "class", "klasse")} ${u.cls})<br>${qtyTxt(u.qty, u.ing.unit)} ${L("al mes", "per month", "per maand")} · ${eur(u.value)}<br>${pct(u.share)} ${L("del gasto", "of spend", "van de uitgaven")} · ${L("acumulado", "cumulative", "cumulatief")} ${pct(u.cum)}` })),
-    fmt: eur0,
-    tableHead: [L("Ingrediente", "Ingredient", "Ingrediënt"), L("Clase", "Class", "Klasse"), L("Cantidad/mes", "Quantity/month", "Hoeveelheid/maand"), L("Gasto/mes", "Spend/month", "Uitgaven/maand"), L("% del gasto", "% of spend", "% van uitgaven")],
-    tableRow: (r, i) => { const u = abc[i]; return [esc(iName(u.ing)), u.cls, qtyTxt(u.qty, u.ing.unit), eur(u.value), pct(u.share)]; },
+    fmt: eur,
   });
   V.wireCards(view);
 }
@@ -623,6 +626,211 @@ function recordPrice(i, d = today()) {
   if (last && last.d === d) last.p = up;
   else i.hist.push({ d, p: up });
   i.hist.sort((a, b) => a.d.localeCompare(b.d));
+}
+
+/* ───────────────────────── Inventario (opcional) ─────────────────────────
+   No hace falta rellenarlo. Si se usa, cada compra actualiza el costo del ingrediente (último precio
+   o precio medio del stock, según Ajustes) y con él el costo de todos los platos que lo llevan. */
+let invQuery = "";
+const hasStock = (i) => i.stock !== undefined && i.stock !== null && i.stock !== "";
+function addMove(m) {
+  data.moves.push({ id: uid("m"), d: today(), ...m });
+  if (data.moves.length > 300) data.moves.splice(0, data.moves.length - 300);
+}
+function vInventario() {
+  const cfg = data.config;
+  const used = R.usesInventory(data);
+  const month = today().slice(0, 7);
+  const buysMonth = data.purchases.filter((p) => String(p.d).startsWith(month)).reduce((s, p) => s + C.purchaseNet(p), 0);
+  const low = data.ingredients.filter((i) => C.belowPar(i));
+  view.innerHTML = `
+    <div class="page-head"><div><h1>${L("Inventario", "Inventory", "Voorraad")}</h1>
+      <p class="lead">${L("<b>Opcional.</b> Si no lo rellenas, la app calcula con el precio de cada ingrediente. Si registras las compras, el costo de cada plato se actualiza solo con lo que de verdad pagas.", "<b>Optional.</b> If you leave it empty, the app uses each ingredient's price. If you record purchases, every dish's cost updates itself with what you really pay.", "<b>Optioneel.</b> Laat je het leeg, dan rekent de app met de prijs van elk ingrediënt. Registreer je inkopen, dan past de kostprijs van elk gerecht zich aan aan wat je echt betaalt.")}</p></div></div>
+    <div class="kpis">
+      ${kpi(L("Valor del stock", "Stock value", "Voorraadwaarde"), eur0(R.stockValue(data)), L("a precio de compra sin IVA", "at purchase price excl. VAT", "tegen inkoopprijs excl. btw"))}
+      ${kpi(L("Por debajo del mínimo", "Below minimum", "Onder minimum"), String(low.length), low.length ? `<span class="tx tx-warn">! ${esc(low.slice(0, 3).map(iName).join(", "))}</span>` : `<span class="tx tx-ok">✓ ${L("nada que pedir", "nothing to order", "niets te bestellen")}</span>`, low.length ? "warn" : "")}
+      ${kpi(L("Compras este mes", "Purchases this month", "Inkopen deze maand"), eur0(buysMonth), L("sin IVA", "excl. VAT", "excl. btw"))}
+      ${kpi(L("Ingredientes con stock", "Ingredients with stock", "Ingrediënten met voorraad"), String(data.ingredients.filter(hasStock).length), L(`de ${data.ingredients.length}`, `of ${data.ingredients.length}`, `van ${data.ingredients.length}`))}
+    </div>
+    <div class="inv-acts">
+      <button class="btn primary" id="buy" type="button">＋ ${L("Registrar compra", "Record purchase", "Inkoop registreren")}</button>
+      <button class="btn" id="out" type="button">− ${L("Descontar platos hechos", "Deduct dishes made", "Gemaakte gerechten afboeken")}</button>
+    </div>
+    <div class="card inv-mode">
+      <div><b>${L("Con cada compra, el costo de los platos usa…", "With each purchase, dish costs use…", "Bij elke inkoop gebruiken de gerechten…")}</b>
+      <p class="small muted">${L("Último precio: lo que pagaste la última vez. Precio medio: mezcla lo que ya tenías con lo nuevo.", "Last price: what you paid last time. Average price: blends what you had with what is new.", "Laatste prijs: wat je de laatste keer betaalde. Gemiddelde prijs: mengt wat je had met het nieuwe.")}</p></div>
+      ${seg("costMode", cfg.costMode || "last", [["last", L("Último precio", "Last price", "Laatste prijs")], ["avg", L("Precio medio", "Average price", "Gemiddelde prijs")]])}
+    </div>
+    ${data.ingredients.length ? `<div class="searchbar"><input id="invQ" type="search" value="${esc(invQuery)}" placeholder="${L("Buscar ingrediente…", "Search ingredient…", "Ingrediënt zoeken…")}" aria-label="${L("Buscar", "Search", "Zoeken")}"></div>
+    <div class="card flush"><table class="dtable inv-t"><thead><tr><th>${L("Ingrediente", "Ingredient", "Ingrediënt")}</th><th class="num">${L("Stock", "Stock", "Voorraad")}</th><th class="num">${L("Mínimo", "Minimum", "Minimum")}</th><th class="num">${L("Valor", "Value", "Waarde")}</th></tr></thead><tbody id="invRows"></tbody></table></div>
+    <p class="small muted">${L("Escribe lo que hay al hacer el recuento: se guarda solo. Las cantidades van en la medida en que se compra cada ingrediente.", "Type what you have when counting: it saves itself. Quantities are in the unit each ingredient is bought in.", "Typ wat er is bij het tellen: het slaat zichzelf op. Hoeveelheden zijn in de eenheid waarin elk ingrediënt wordt gekocht.")}</p>`
+    : `<div class="empty-state card"><b>${L("Primero crea ingredientes", "Create ingredients first", "Maak eerst ingrediënten")}</b><a class="btn primary" href="#/ingredientes">${L("Ir a Ingredientes", "Go to Ingredients", "Naar Ingrediënten")}</a></div>`}
+    <h2>${L("Últimos movimientos", "Latest movements", "Laatste bewegingen")}</h2>
+    <div id="moves"></div>
+    ${used ? "" : `<p class="small muted">${L("Mientras no registres nada, el inventario no cambia ningún cálculo.", "Until you record something, the inventory does not change any calculation.", "Zolang je niets registreert, verandert de voorraad geen enkele berekening.")}</p>`}`;
+
+  bind($(".inv-mode"), cfg, () => toast(cfg.costMode === "avg" ? L("Las próximas compras usarán el precio medio.", "Next purchases will use the average price.", "Volgende inkopen gebruiken de gemiddelde prijs.") : L("Las próximas compras usarán el último precio.", "Next purchases will use the last price.", "Volgende inkopen gebruiken de laatste prijs.")));
+  $("#buy").addEventListener("click", () => openPurchase());
+  $("#out").addEventListener("click", () => openUsage());
+
+  const rowsEl = $("#invRows");
+  const drawRows = () => {
+    if (!rowsEl) return;
+    const q = invQuery.toLowerCase().trim();
+    const list = [...data.ingredients].sort(byName).filter((i) => !q || [i.name, iName(i), i.cat].join(" ").toLowerCase().includes(q));
+    rowsEl.innerHTML = list.map((i) => `<tr data-id="${i.id}" class="${C.belowPar(i) ? "low" : ""}">
+      <td><a href="#/ing/${i.id}">${esc(iName(i))}</a>${C.belowPar(i) ? ` <span class="tag warn">${L("Pedir", "Reorder", "Bestellen")}</span>` : ""}<div class="small muted">${eur3(C.unitPrice(i))} / ${unitName(i.unit)}</div></td>
+      <td class="num"><div class="suffix inv-in"><input data-f="stock" inputmode="decimal" value="${hasStock(i) ? esc(numTxt(i.stock)) : ""}" placeholder="—" aria-label="${L("Stock de", "Stock of", "Voorraad van")} ${esc(iName(i))}"><b>${unitName(i.unit, 2)}</b></div></td>
+      <td class="num"><div class="suffix inv-in"><input data-f="par" inputmode="decimal" value="${C.num(i.par) > 0 ? esc(numTxt(i.par)) : ""}" placeholder="—" aria-label="${L("Mínimo de", "Minimum of", "Minimum van")} ${esc(iName(i))}"></div></td>
+      <td class="num" data-v>${hasStock(i) ? eur(Math.max(0, C.num(i.stock)) * C.unitPrice(i)) : "—"}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="muted">${L("Nada con ese nombre.", "Nothing with that name.", "Niets met die naam.")}</td></tr>`;
+  };
+  drawRows();
+  $("#invQ")?.addEventListener("input", (e) => { invQuery = e.target.value; drawRows(); });
+  // Recuento: cada cambio se guarda (con un pequeño retraso para no guardar a cada tecla)
+  const pend = new Map();
+  rowsEl?.addEventListener("input", (e) => {
+    const inp = e.target.closest("input[data-f]");
+    if (!inp) return;
+    const tr = inp.closest("tr"), i = data.ingredients.find((x) => x.id === tr.dataset.id);
+    if (!i) return;
+    const f = inp.dataset.f, raw = inp.value.trim();
+    if (f === "stock" && !pend.has(i.id)) pend.set(i.id, hasStock(i) ? C.num(i.stock) : null);
+    i[f] = raw === "" ? (f === "stock" ? undefined : null) : Math.max(0, C.num(raw));
+    if (i[f] === undefined) delete i[f];
+    tr.querySelector("[data-v]").textContent = hasStock(i) ? eur(Math.max(0, C.num(i.stock)) * C.unitPrice(i)) : "—";
+    tr.classList.toggle("low", C.belowPar(i));
+    save();
+  });
+  rowsEl?.addEventListener("focusout", (e) => {
+    const inp = e.target.closest("input[data-f=stock]");
+    if (!inp) return;
+    const id = inp.closest("tr").dataset.id, i = data.ingredients.find((x) => x.id === id);
+    if (!i || !pend.has(id)) return;
+    const from = pend.get(id); pend.delete(id);
+    const to = hasStock(i) ? C.num(i.stock) : null;
+    if (from !== to) { addMove({ kind: "count", ing: id, from, to }); save(); drawMoves(); }
+  });
+
+  const drawMoves = () => {
+    const box = $("#moves");
+    const byId = ingMap();
+    const all = [
+      ...data.purchases.map((p) => ({ ...p, kind: "buy", t: p.d + (p.id || "") })),
+      ...data.moves.map((m) => ({ ...m, t: m.d + (m.id || "") })),
+    ].sort((a, b) => b.t.localeCompare(a.t)).slice(0, 20);
+    if (!all.length) { box.innerHTML = `<div class="empty-state card"><b>${L("Todavía no hay movimientos", "No movements yet", "Nog geen bewegingen")}</b>${L("Registra una compra o escribe el stock de un ingrediente.", "Record a purchase or type an ingredient's stock.", "Registreer een inkoop of typ de voorraad van een ingrediënt.")}</div>`; return; }
+    box.innerHTML = `<div class="moves">${all.map((m) => {
+      const i = byId[m.ing];
+      const what = m.kind === "buy" ? `<span class="mv buy">＋</span><span><b>${esc(iName(i))}</b> ${qtyTxt(m.qty, i?.unit)} · ${eur(C.purchaseNet(m))} ${L("sin IVA", "excl. VAT", "excl. btw")}</span>`
+        : m.kind === "out" ? `<span class="mv out">−</span><span><b>${esc(m.label || "")}</b> ${L("descontado del stock", "deducted from stock", "afgeboekt van de voorraad")}</span>`
+        : `<span class="mv cnt">#</span><span><b>${esc(iName(i))}</b> ${L("recuento", "count", "telling")}: ${m.from === null || m.from === undefined ? "—" : numL(m.from)} → ${m.to === null || m.to === undefined ? "—" : numL(m.to)} ${unitName(i?.unit, 2)}</span>`;
+      return `<div class="move">${what}<small>${fmtDate(m.d)}</small>${m.kind === "buy" ? `<button class="ra del" type="button" data-unbuy="${m.id}" aria-label="${L("Anular compra", "Cancel purchase", "Inkoop annuleren")}" title="${L("Anular compra", "Cancel purchase", "Inkoop annuleren")}">✕</button>` : ""}</div>`;
+    }).join("")}</div>`;
+  };
+  drawMoves();
+  $("#moves").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-unbuy]");
+    if (!b) return;
+    const p = data.purchases.find((x) => x.id === b.dataset.unbuy);
+    if (!p) return;
+    const i = data.ingredients.find((x) => x.id === p.ing);
+    if (!confirm(L(`¿Anular la compra de ${iName(i)}? Se resta del stock; el precio del ingrediente no cambia.`, `Cancel the purchase of ${iName(i)}? It is taken off the stock; the ingredient price does not change.`, `De inkoop van ${iName(i)} annuleren? Het gaat van de voorraad af; de prijs verandert niet.`))) return;
+    data.purchases = data.purchases.filter((x) => x !== p);
+    if (i && hasStock(i)) i.stock = Math.max(0, Math.round((C.num(i.stock) - C.num(p.qty)) * 1000) / 1000);
+    save(); render();
+    toast(L("Compra anulada", "Purchase cancelled", "Inkoop geannuleerd"));
+  });
+}
+
+function openPurchase(ingId = "") {
+  const cfg = data.config;
+  const p = { ing: ingId || "", qty: null, price: null, incVat: false, d: today() };
+  const wrap = document.createElement("div");
+  wrap.className = "sheet-wrap";
+  wrap.innerHTML = `<form class="sheet" id="buyForm" autocomplete="off" novalidate><header><h2>${L("Registrar compra", "Record purchase", "Inkoop registreren")}</h2><button type="button" class="icon-btn" data-x aria-label="${L("Cerrar", "Close", "Sluiten")}">✕</button></header>
+    ${field(L("Ingrediente", "Ingredient", "Ingrediënt"), `<select data-k="ing">${ingOptions(p.ing, false)}</select>`)}
+    <div class="grid2">
+      ${field(L("Cantidad", "Quantity", "Hoeveelheid"), inNum("qty", p.qty, `<span class="uu">—</span>`))}
+      ${field(L("Total pagado", "Total paid", "Totaal betaald"), inNum("price", p.price, "€"))}
+    </div>
+    <label class="check"><input type="checkbox" data-k="incVat"> ${L(`El total incluye IVA (${numL(cfg.vatFood)} %)`, `The total includes VAT (${numL(cfg.vatFood)}%)`, `Het totaal is incl. btw (${numL(cfg.vatFood)}%)`)}</label>
+    ${field(L("Fecha", "Date", "Datum"), `<input type="date" data-k="d" value="${p.d}" max="${today()}">`)}
+    <div id="bprev" class="note info" hidden></div>
+    <div class="actions sheet-acts"><button class="btn primary block" type="submit">${L("Guardar compra", "Save purchase", "Inkoop opslaan")}</button></div></form>`;
+  document.body.appendChild(wrap);
+  const f = $("#buyForm");
+  const close = () => { wrap.remove(); removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  addEventListener("keydown", onKey);
+  wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]")) close(); });
+  const prev = () => {
+    const i = data.ingredients.find((x) => x.id === p.ing);
+    $(".uu", f).textContent = i ? unitName(i.unit, 2) : "—";
+    const box = $("#bprev");
+    if (!i || !(C.num(p.qty) > 0) || !(C.num(p.price) > 0)) { box.hidden = true; return; }
+    const tmp = clone(i), d2 = { config: cfg, ingredients: [tmp] };
+    R.applyPurchase(d2, { ...p, vat: cfg.vatFood });
+    const before = C.unitPrice(i), after = C.unitPrice(tmp), n = usedIn(i.id).length;
+    box.hidden = false;
+    box.innerHTML = `${L("Nuevo costo", "New cost", "Nieuwe kosten")}: <b>${eur3(after)} / ${unitName(i.unit)}</b> ${before > 0 ? `(${L("antes", "was", "was")} ${eur3(before)}${Math.abs(after / before - 1) >= 0.005 ? `, <b class="${after > before ? "t-bad" : "t-ok"}">${after > before ? "+" : ""}${pct(after / before - 1)}</b>` : ""})` : ""}<br>${n ? L(n === 1 ? "Se recalcula 1 plato." : `Se recalculan ${n} platos.`, `${n} ${n === 1 ? "dish is" : "dishes are"} recalculated.`, `${n} ${n === 1 ? "gerecht wordt" : "gerechten worden"} herberekend.`) : L("Ningún plato lo usa todavía.", "No dish uses it yet.", "Nog geen gerecht gebruikt het.")} ${L(`Stock: ${numL(C.num(i.stock))} → ${numL(C.num(tmp.stock))}`, `Stock: ${numL(C.num(i.stock))} → ${numL(C.num(tmp.stock))}`, `Voorraad: ${numL(C.num(i.stock))} → ${numL(C.num(tmp.stock))}`)} ${unitName(i.unit, 2)}`;
+  };
+  bind(f, p, prev, false);
+  f.addEventListener("change", (e) => { if (e.target.matches("select[data-k=ing], input[type=date]")) { p[e.target.dataset.k] = e.target.value; prev(); } });
+  f.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const i = data.ingredients.find((x) => x.id === p.ing);
+    if (!i) return toast(L("Elige el ingrediente.", "Choose the ingredient.", "Kies het ingrediënt."));
+    if (!(C.num(p.qty) > 0)) { $("[data-k=qty]", f).focus(); return toast(L("Escribe la cantidad.", "Type the quantity.", "Typ de hoeveelheid.")); }
+    if (!(C.num(p.price) > 0)) { $("[data-k=price]", f).focus(); return toast(L("Escribe el total pagado.", "Type the total paid.", "Typ het betaalde totaal.")); }
+    const buy = { id: uid("p"), d: p.d || today(), ing: i.id, qty: C.num(p.qty), price: C.num(p.price), incVat: !!p.incVat, vat: cfg.vatFood };
+    R.applyPurchase(data, buy);
+    recordPrice(i, buy.d);
+    data.purchases.push(buy);
+    save(); close(); render();
+    const n = usedIn(i.id).length;
+    toast(n ? L(`Compra guardada. ${n} ${n === 1 ? "plato actualizado" : "platos actualizados"}.`, `Purchase saved. ${n} ${n === 1 ? "dish" : "dishes"} updated.`, `Inkoop opgeslagen. ${n} ${n === 1 ? "gerecht" : "gerechten"} bijgewerkt.`) : L("Compra guardada", "Purchase saved", "Inkoop opgeslagen"));
+  });
+  setTimeout(() => $(p.ing ? "[data-k=qty]" : "select", f)?.focus(), 50);
+}
+
+function openUsage() {
+  const withRec = data.dishes.filter((d) => (d.lines || []).some((l) => l.ing)).sort(byName);
+  if (!withRec.length) return toast(L("Primero crea un plato con receta.", "Create a dish with a recipe first.", "Maak eerst een gerecht met recept."));
+  const p = { dish: withRec[0].id, por: 1 };
+  const wrap = document.createElement("div");
+  wrap.className = "sheet-wrap";
+  wrap.innerHTML = `<form class="sheet" id="useForm" autocomplete="off" novalidate><header><h2>${L("Descontar platos hechos", "Deduct dishes made", "Gemaakte gerechten afboeken")}</h2><button type="button" class="icon-btn" data-x aria-label="${L("Cerrar", "Close", "Sluiten")}">✕</button></header>
+    <p class="small muted" style="margin-top:0">${L("Resta del stock los ingredientes de las raciones que salieron de cocina (con su merma).", "Takes the ingredients of the portions that left the kitchen off the stock (waste included).", "Haalt de ingrediënten van de porties die de keuken uitgingen van de voorraad (inclusief verlies).")}</p>
+    ${field(L("Plato", "Dish", "Gerecht"), `<select data-k="dish">${withRec.map((d) => `<option value="${d.id}">${esc(dName(d))}</option>`).join("")}</select>`)}
+    ${field(L("Raciones", "Portions", "Porties"), inNum("por", p.por))}
+    <div id="uprev" class="note info"></div>
+    <div class="actions sheet-acts"><button class="btn primary block" type="submit">${L("Descontar del stock", "Deduct from stock", "Afboeken van voorraad")}</button></div></form>`;
+  document.body.appendChild(wrap);
+  const f = $("#useForm");
+  const close = () => { wrap.remove(); removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  addEventListener("keydown", onKey);
+  wrap.addEventListener("click", (e) => { if (e.target === wrap || e.target.closest("[data-x]")) close(); });
+  const usage = () => R.dishUsage(data, data.dishes.find((d) => d.id === p.dish), p.por);
+  const prev = () => {
+    const u = usage();
+    $("#uprev").innerHTML = u.map(({ ing, qty }) => `<div class="u-row"><span>${esc(iName(ing))}</span><b>${qtyTxt(Math.round(qty * 1000) / 1000, ing.unit)}</b>${hasStock(ing) ? `<small>${L("queda", "left", "over")} ${numL(Math.max(0, Math.round((C.num(ing.stock) - qty) * 1000) / 1000))}</small>` : `<small class="muted">${L("sin stock", "no stock", "geen voorraad")}</small>`}</div>`).join("");
+  };
+  bind(f, p, prev, false);
+  f.addEventListener("change", (e) => { if (e.target.matches("select")) { p.dish = e.target.value; prev(); } });
+  f.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!(C.num(p.por) > 0)) return toast(L("Escribe las raciones.", "Type the portions.", "Typ de porties."));
+    const u = usage().filter(({ ing }) => hasStock(ing));
+    if (!u.length) return toast(L("Ninguno de sus ingredientes tiene stock anotado.", "None of its ingredients has stock recorded.", "Geen van de ingrediënten heeft voorraad."));
+    u.forEach(({ ing, qty }) => (ing.stock = Math.max(0, Math.round((C.num(ing.stock) - qty) * 1000) / 1000)));
+    const d = data.dishes.find((x) => x.id === p.dish);
+    addMove({ kind: "out", dish: d.id, por: C.num(p.por), label: `${numL(C.num(p.por))} × ${dName(d)}` });
+    save(); close(); render();
+    toast(L("Stock actualizado", "Stock updated", "Voorraad bijgewerkt"));
+  });
+  prev();
 }
 
 /* ───────────────────────── Escandallo: qué es y cómo se calcula ───────────────────────── */
@@ -748,36 +956,197 @@ function vEscandallo() {
   draw(true);
 }
 
-/* ───────────────────────── Foto del plato terminado ───────────────────────── */
-// La imagen vive en /api/photo (tabla aparte); el plato solo guarda la marca d.photo = { v, at }.
-// Al cambiar la marca, los demás dispositivos la reciben con la sincronización normal y cargan la foto nueva.
-const photoCache = new Map(); // "idPlato:v" → data URL
-const photoKey = (d) => d.id + ":" + d.photo.v;
-async function loadPhoto(d) {
-  const k = photoKey(d);
-  if (photoCache.has(k)) return photoCache.get(k);
-  const r = await api("GET", null, "/api/photo?id=" + encodeURIComponent(d.id));
-  photoCache.set(k, r.img);
-  return r.img;
+/* ───────────────────────── Foto del plato terminado ─────────────────────────
+   La imagen vive en /api/photo (tabla aparte); el plato solo guarda la marca d.photo = { v, at }.
+   Al subirla se abre un editor: se encuadra (siempre 4:3, así todas quedan ordenadas), se ajusta la luz
+   y se aplica un «acabado profesional» (contraste, color, viñeta suave y nitidez). Se guarda a 1600 × 1200
+   para que se vea nítida en pantallas retina, más una miniatura ligera para las listas.
+   Las fotos se guardan también en la caché del dispositivo: la segunda vez cargan al instante y sin red. */
+const PH_W = 1600, PH_H = 1200, TH_W = 480, TH_H = 360;
+const photoMem = new Map(); // "id:v:t" → URL
+const photoKey = (d, thumb) => `${d.id}:${d.photo.v}:${thumb ? "t" : "f"}`;
+async function photoCache() { try { return await caches.open("barbuuf-photos"); } catch { return null; } }
+async function loadPhoto(d, thumb = false) {
+  const k = photoKey(d, thumb);
+  if (photoMem.has(k)) return photoMem.get(k);
+  const url = `/__photo/${k}`;
+  const cache = await photoCache();
+  let blob = cache && (await cache.match(url).then((r) => r?.blob()).catch(() => null));
+  if (!blob) {
+    const r = await api("GET", null, `/api/photo?id=${encodeURIComponent(d.id)}${thumb ? "&t=1" : ""}`);
+    blob = await (await fetch(r.img)).blob();
+    cache?.put(url, new Response(blob, { headers: { "Content-Type": blob.type } })).catch(() => {});
+  }
+  const obj = URL.createObjectURL(blob);
+  photoMem.set(k, obj);
+  return obj;
 }
-// Reduce la foto (máx. 1280 px, JPEG) para que suba rápido desde el móvil
-async function shrinkImage(file) {
+// Miniaturas de las listas: se cargan solas cuando aparecen en pantalla
+const thumbIO = "IntersectionObserver" in window ? new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { thumbIO.unobserve(e.target); fillThumb(e.target); } }), { rootMargin: "200px" }) : null;
+function fillThumb(el) {
+  const d = data.dishes.find((x) => x.id === el.dataset.ph);
+  if (!d?.photo) return;
+  loadPhoto(d, true).then((src) => { const im = new Image(); im.alt = ""; im.decoding = "async"; im.onload = () => { el.replaceChildren(im); el.classList.add("on"); }; im.src = src; }).catch(() => {});
+}
+function hydrateThumbs(root = view) { $$(".thumb[data-ph]:not(.on)", root).forEach((el) => (thumbIO ? thumbIO.observe(el) : fillThumb(el))); }
+const thumbHTML = (d) => d.photo ? `<span class="thumb" data-ph="${d.id}" aria-hidden="true"></span>` : "";
+
+/* ── Procesado de imagen ── */
+const loadImg = (src) => new Promise((ok, ko) => { const im = new Image(); im.decoding = "async"; im.onload = () => ok(im); im.onerror = ko; im.src = src; });
+async function readImage(file) {
+  if ("createImageBitmap" in window) { try { return await createImageBitmap(file, { imageOrientation: "from-image" }); } catch {} }
   const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise((ok, ko) => { const im = new Image(); im.onload = () => ok(im); im.onerror = ko; im.src = url; });
-    const max = 1280, sc = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-    const cv = document.createElement("canvas");
-    cv.width = Math.round(img.naturalWidth * sc); cv.height = Math.round(img.naturalHeight * sc);
-    const cx = cv.getContext("2d");
-    cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height);
-    cx.drawImage(img, 0, 0, cv.width, cv.height);
-    return cv.toDataURL("image/jpeg", 0.82);
-  } finally { URL.revokeObjectURL(url); }
+  try { return await loadImg(url); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
-async function putPhoto(d, img) {
-  await api("PUT", { id: d.id, img }, "/api/photo");
+const imgW = (im) => im.naturalWidth || im.width, imgH = (im) => im.naturalHeight || im.height;
+// Gira la imagen completa (en pasos de 90°) en un lienzo
+function rotated(im, rot) {
+  if (!rot) return im;
+  const w = imgW(im), h = imgH(im), cv = document.createElement("canvas");
+  [cv.width, cv.height] = rot % 180 ? [h, w] : [w, h];
+  const cx = cv.getContext("2d");
+  cx.translate(cv.width / 2, cv.height / 2); cx.rotate((rot * Math.PI) / 180); cx.drawImage(im, -w / 2, -h / 2);
+  return cv;
+}
+// Reducción en pasos de ½: evita el «dentado» y la pérdida de detalle al encoger fotos grandes
+function drawHQ(src, sx, sy, sw, sh, W, H) {
+  let cur = src, cx0 = sx, cy0 = sy, cw = sw, ch = sh;
+  while (cw > W * 2.2 && ch > H * 2.2) {
+    const cv = document.createElement("canvas");
+    cv.width = Math.round(cw / 2); cv.height = Math.round(ch / 2);
+    const c = cv.getContext("2d"); c.imageSmoothingQuality = "high";
+    c.drawImage(cur, cx0, cy0, cw, ch, 0, 0, cv.width, cv.height);
+    cur = cv; cx0 = 0; cy0 = 0; cw = cv.width; ch = cv.height;
+  }
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const c = out.getContext("2d");
+  c.fillStyle = "#fff"; c.fillRect(0, 0, W, H);
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = "high";
+  c.drawImage(cur, cx0, cy0, cw, ch, 0, 0, W, H);
+  return out;
+}
+// Acabado: luz, contraste, color, calidez, viñeta suave y nitidez (máscara de enfoque)
+function finish(cv, { light = 0, pro = true }) {
+  const W = cv.width, H = cv.height, cx = cv.getContext("2d", { willReadFrequently: true });
+  const img = cx.getImageData(0, 0, W, H), p = img.data;
+  const br = 1 + light / 100;
+  const con = pro ? 1.1 : 1, sat = pro ? 1.14 : 1, warm = pro ? 6 : 0, vig = pro ? 0.22 : 0;
+  const lut = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++) lut[i] = ((i / 255 * br - 0.5) * con + 0.5) * 255;
+  const mx = W / 2, my = H / 2, md = Math.hypot(mx, my);
+  for (let y = 0, o = 0; y < H; y++) {
+    const dy = (y - my) / md;
+    for (let x = 0; x < W; x++, o += 4) {
+      let r = lut[p[o]], g = lut[p[o + 1]], b = lut[p[o + 2]];
+      if (sat !== 1) { const l = 0.299 * r + 0.587 * g + 0.114 * b; r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat; }
+      r += warm; b -= warm;
+      if (vig) { const dx = (x - mx) / md, f = 1 - vig * Math.pow(Math.min(1, (dx * dx + dy * dy) * 1.6), 1.4); r *= f; g *= f; b *= f; }
+      p[o] = r; p[o + 1] = g; p[o + 2] = b;
+    }
+  }
+  if (pro) { // nitidez: original + 0.4 × (original − desenfocado 3×3)
+    const src = new Uint8ClampedArray(p), a = 0.4;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const o = (y * W + x) * 4;
+      for (let k = 0; k < 3; k++) {
+        const s = src[o + k], blur = (src[o - 4 + k] + src[o + 4 + k] + src[o - W * 4 + k] + src[o + W * 4 + k] + 4 * s) / 8;
+        p[o + k] = s + a * (s - blur) * 2;
+      }
+    }
+  }
+  cx.putImageData(img, 0, 0);
+  return cv;
+}
+const encode = (cv, q) => { const w = cv.toDataURL("image/webp", q); return w.startsWith("data:image/webp") ? w : cv.toDataURL("image/jpeg", q); };
+
+/* ── Editor: encuadrar, girar, zoom, luz y acabado ── */
+function openPhotoEditor(source, d, { pro = true } = {}) {
+  return new Promise((done) => {
+    let rot = 0, img = rotated(source, 0);
+    const st = { z: 1, x: 0, y: 0, light: 0, pro };
+    const wrap = document.createElement("div");
+    wrap.className = "sheet-wrap ph-editor";
+    wrap.innerHTML = `<div class="sheet ph-sheet" role="dialog" aria-modal="true" aria-label="${L("Ajustar foto", "Adjust photo", "Foto aanpassen")}">
+      <header><h2>${L("Ajustar la foto", "Adjust the photo", "Foto aanpassen")}</h2><button type="button" class="icon-btn" data-x aria-label="${L("Cerrar", "Close", "Sluiten")}">✕</button></header>
+      <p class="small muted" style="margin:0 0 10px">${L("Arrastra para encuadrar y usa el zoom (o pellizca). Lo que ves en el marco es lo que se guarda.", "Drag to frame it and use zoom (or pinch). What you see in the frame is what is saved.", "Sleep om te kaderen en gebruik zoom (of knijp). Wat je in het kader ziet, wordt opgeslagen.")}</p>
+      <div class="ph-stage"><canvas></canvas><i class="ph-grid" aria-hidden="true"></i><i class="ph-vig" aria-hidden="true"></i></div>
+      <div class="ph-ctrl">
+        <label><span>${L("Zoom", "Zoom", "Zoom")}</span><input type="range" min="1" max="4" step="0.01" value="1" data-c="z"></label>
+        <label><span>${L("Luz", "Light", "Licht")}</span><input type="range" min="-30" max="30" step="1" value="0" data-c="light"></label>
+        <div class="ph-row">
+          <label class="check"><input type="checkbox" data-c="pro" ${pro ? "checked" : ""}> ${L("Acabado profesional", "Professional finish", "Professionele afwerking")}</label>
+          <button type="button" class="btn small" data-rot>⟳ ${L("Girar", "Rotate", "Draaien")}</button>
+          <button type="button" class="btn small" data-reset>${L("Centrar", "Center", "Centreren")}</button>
+        </div>
+      </div>
+      <div class="actions sheet-acts"><button type="button" class="btn" data-x>${L("Cancelar", "Cancel", "Annuleren")}</button><button type="button" class="btn primary" data-ok>${L("Guardar foto", "Save photo", "Foto opslaan")}</button></div>
+    </div>`;
+    document.body.appendChild(wrap);
+    const stage = $(".ph-stage", wrap), cv = $("canvas", stage), ctx = cv.getContext("2d");
+    // Área de la imagen que entra en el marco 4:3 (en píxeles de la imagen)
+    const crop = () => {
+      const iw = imgW(img), ih = imgH(img), r = PH_W / PH_H;
+      const bw = iw / ih > r ? ih * r : iw, bh = bw / r;
+      const w = bw / st.z, h = bh / st.z;
+      const maxX = (iw - w) / 2, maxY = (ih - h) / 2;
+      st.x = Math.max(-maxX, Math.min(maxX, st.x)); st.y = Math.max(-maxY, Math.min(maxY, st.y));
+      return { sx: iw / 2 - w / 2 + st.x, sy: ih / 2 - h / 2 + st.y, w, h };
+    };
+    const draw = () => {
+      const dpr = Math.min(2, devicePixelRatio || 1), W = Math.round(stage.clientWidth * dpr), H = Math.round(W * PH_H / PH_W);
+      if (cv.width !== W) { cv.width = W; cv.height = H; }
+      const c = crop();
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, c.sx, c.sy, c.w, c.h, 0, 0, W, H);
+      cv.style.filter = `brightness(${1 + st.light / 100}) ${st.pro ? "contrast(1.1) saturate(1.14) sepia(.06)" : ""}`;
+      stage.classList.toggle("pro", st.pro);
+    };
+    requestAnimationFrame(draw);
+    // Arrastrar y pellizcar
+    const pts = new Map(); let pinch = null;
+    const scale = () => crop().w / stage.clientWidth; // píxeles de imagen por píxel de pantalla
+    stage.addEventListener("pointerdown", (e) => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), z: st.z }; } });
+    stage.addEventListener("pointermove", (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pts.size === 2 && pinch) { const [a, b] = [...pts.values()]; st.z = Math.max(1, Math.min(4, pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d)); $("[data-c=z]", wrap).value = st.z; }
+      else if (pts.size === 1) { const k = scale(); st.x -= (e.clientX - prev[0]) * k; st.y -= (e.clientY - prev[1]) * k; }
+      draw();
+    });
+    const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
+    stage.addEventListener("pointerup", up); stage.addEventListener("pointercancel", up);
+    stage.addEventListener("wheel", (e) => { e.preventDefault(); st.z = Math.max(1, Math.min(4, st.z * (e.deltaY < 0 ? 1.08 : 1 / 1.08))); $("[data-c=z]", wrap).value = st.z; draw(); }, { passive: false });
+    wrap.addEventListener("input", (e) => { const k = e.target.dataset.c; if (!k) return; st[k] = e.target.type === "checkbox" ? e.target.checked : +e.target.value; draw(); });
+    const close = (v) => { wrap.remove(); removeEventListener("keydown", onKey); removeEventListener("resize", draw); done(v); };
+    const onKey = (e) => { if (e.key === "Escape") close(null); };
+    addEventListener("keydown", onKey); addEventListener("resize", draw);
+    wrap.addEventListener("click", async (e) => {
+      if (e.target === wrap || e.target.closest("[data-x]")) return close(null);
+      if (e.target.closest("[data-rot]")) { rot = (rot + 90) % 360; img = rotated(source, rot); st.x = st.y = 0; draw(); }
+      if (e.target.closest("[data-reset]")) { st.x = st.y = 0; st.z = 1; $("[data-c=z]", wrap).value = 1; draw(); }
+      const ok = e.target.closest("[data-ok]");
+      if (ok) {
+        ok.disabled = true; ok.textContent = L("Preparando…", "Preparing…", "Voorbereiden…");
+        await new Promise((r) => setTimeout(r, 30));
+        const c = crop();
+        const big = finish(drawHQ(img, c.sx, c.sy, c.w, c.h, PH_W, PH_H), st);
+        const small = drawHQ(big, 0, 0, PH_W, PH_H, TH_W, TH_H);
+        close({ img: encode(big, 0.9), thumb: encode(small, 0.82) });
+      }
+    });
+  });
+}
+
+async function putPhoto(d, ph) {
+  await api("PUT", { id: d.id, img: ph.img, thumb: ph.thumb }, "/api/photo");
   d.photo = { v: uid("p"), at: today() };
-  photoCache.set(photoKey(d), img);
+  const [full, th] = await Promise.all([fetch(ph.img).then((r) => r.blob()), fetch(ph.thumb).then((r) => r.blob())]);
+  photoMem.set(photoKey(d, false), URL.createObjectURL(full));
+  photoMem.set(photoKey(d, true), URL.createObjectURL(th));
+  const cache = await photoCache();
+  cache?.put(`/__photo/${photoKey(d, false)}`, new Response(full)).catch(() => {});
+  cache?.put(`/__photo/${photoKey(d, true)}`, new Response(th)).catch(() => {});
   save();
 }
 function drawPhoto(d) {
@@ -788,47 +1157,61 @@ function drawPhoto(d) {
   const name = esc(dName(d));
   const pickBtn = (txt) => `<label class="btn" tabindex="0" role="button">${txt}<input type="file" accept="image/*" hidden></label>`;
   if (d.photo) {
-    box.innerHTML = `<figure class="ph-fig"><div class="ph-frame loading"><img alt="${L(`Foto de ${name}`, `Photo of ${name}`, `Foto van ${name}`)}"></div>
+    box.innerHTML = `<figure class="ph-fig"><div class="ph-frame loading"><img alt="${L(`Foto de ${name}`, `Photo of ${name}`, `Foto van ${name}`)}" decoding="async"></div>
       <figcaption><span><b>${name}</b><small>${L("Foto del", "Photo from", "Foto van")} ${fmtDate(d.photo.at)}</small></span>
-      <span class="ph-acts">${pickBtn(L("Cambiar foto", "Change photo", "Foto wijzigen"))}<button class="btn danger" type="button" id="phDel">${L("Quitar", "Remove", "Verwijderen")}</button></span></figcaption></figure>`;
-    const frame = $(".ph-frame", box), im = $("img", box);
-    const k = photoKey(d);
-    loadPhoto(d).then((src) => { if (!d.photo || photoKey(d) !== k || !im.isConnected) return; im.onload = () => frame.classList.remove("loading"); im.src = src; })
-      .catch(() => { frame.classList.remove("loading"); frame.classList.add("fail"); frame.dataset.msg = navigator.onLine ? L("No se pudo cargar la foto", "The photo could not be loaded", "De foto kon niet worden geladen") : L("Sin conexión: la foto se verá al volver la red", "Offline: the photo will show when you are back online", "Offline: de foto verschijnt zodra je weer online bent"); });
+      <span class="ph-acts"><button class="btn" type="button" id="phEdit">${L("Ajustar", "Adjust", "Aanpassen")}</button>${pickBtn(L("Cambiar foto", "Change photo", "Foto wijzigen"))}<button class="btn danger" type="button" id="phDel">${L("Quitar", "Remove", "Verwijderen")}</button></span></figcaption></figure>`;
+    const frame = $(".ph-frame", box), im = $("img", box), k = photoKey(d, false);
+    // Primero la miniatura (rápida), después la foto grande
+    loadPhoto(d, true).then((src) => { if (im.isConnected && !im.src && d.photo && photoKey(d, false) === k) { im.src = src; frame.classList.remove("loading"); frame.classList.add("soft"); } }).catch(() => {});
+    loadPhoto(d).then((src) => { if (!d.photo || photoKey(d, false) !== k || !im.isConnected) return; const hi = new Image(); hi.onload = () => { im.src = src; frame.classList.remove("loading", "soft"); }; hi.src = src; })
+      .catch(() => { if (im.src) return; frame.classList.remove("loading"); frame.classList.add("fail"); frame.dataset.msg = navigator.onLine ? L("No se pudo cargar la foto", "The photo could not be loaded", "De foto kon niet worden geladen") : L("Sin conexión: la foto se verá al volver la red", "Offline: the photo will show when you are back online", "Offline: de foto verschijnt zodra je weer online bent"); });
+    $("#phEdit").addEventListener("click", async () => {
+      try { const src = await loadPhoto(d); edit(await loadImg(src), false); } catch { toast(L("No se pudo abrir la foto", "The photo could not be opened", "De foto kon niet worden geopend")); }
+    });
     $("#phDel").addEventListener("click", async () => {
       if (!confirm(L(`¿Quitar la foto de ${dName(d)}?`, `Remove the photo of ${dName(d)}?`, `De foto van ${dName(d)} verwijderen?`))) return;
-      const prev = photoCache.get(photoKey(d));
+      const keep = await Promise.all([loadPhoto(d).catch(() => null), loadPhoto(d, true).catch(() => null)]);
       try { await api("DELETE", null, "/api/photo?id=" + encodeURIComponent(d.id)); }
       catch { return toast(L("No se pudo quitar la foto. Revisa la conexión.", "The photo could not be removed. Check the connection.", "De foto kon niet worden verwijderd. Controleer de verbinding.")); }
       delete d.photo; save(); drawPhoto(d);
-      toast(L("Foto quitada", "Photo removed", "Foto verwijderd"), prev && { label: L("Deshacer", "Undo", "Ongedaan maken"), fn: async () => { try { await putPhoto(d, prev); drawPhoto(d); } catch { toast(L("No se pudo recuperar la foto", "The photo could not be restored", "De foto kon niet worden hersteld")); } } });
+      const toData = (u) => fetch(u).then((r) => r.blob()).then((b) => new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); }));
+      toast(L("Foto quitada", "Photo removed", "Foto verwijderd"), keep[0] && { label: L("Deshacer", "Undo", "Ongedaan maken"), fn: async () => {
+        try { const img = await toData(keep[0]); await putPhoto(d, { img, thumb: keep[1] ? await toData(keep[1]) : img }); drawPhoto(d); }
+        catch { toast(L("No se pudo recuperar la foto", "The photo could not be restored", "De foto kon niet worden hersteld")); }
+      } });
     });
   } else {
     box.innerHTML = `<label class="ph-drop" tabindex="0" role="button">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.6-2.4A1 1 0 0 1 9.4 5h5.2a1 1 0 0 1 .8.6L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.6"/></svg>
       <b>${L(`Añadir la foto de ${name}`, `Add the photo of ${name}`, `Foto van ${name} toevoegen`)}</b>
-      <span>${L("Toca para hacer una foto o elegirla de la galería. En el ordenador también puedes arrastrarla aquí.", "Tap to take a photo or pick one from the gallery. On a computer you can also drag it here.", "Tik om een foto te maken of uit de galerij te kiezen. Op de computer kun je hem ook hierheen slepen.")}</span>
+      <span>${L("Toca para hacer una foto o elegirla de la galería. Después podrás encuadrarla y darle un acabado profesional.", "Tap to take a photo or pick one from the gallery. Then you can frame it and give it a professional finish.", "Tik om een foto te maken of uit de galerij te kiezen. Daarna kun je hem kaderen en professioneel afwerken.")}</span>
       <input type="file" accept="image/*" hidden></label>`;
   }
-  const upload = async (file) => {
-    if (!file) return;
-    if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic|heif|gif)$/i.test(file.name)) return toast(L("Elige una imagen", "Choose an image", "Kies een afbeelding"));
+  async function edit(source, pro) {
+    const ph = await openPhotoEditor(source, d, { pro });
+    if (!ph) return;
     box.classList.add("busy");
     try {
-      const img = await shrinkImage(file).catch(() => { throw Object.assign(new Error("fmt"), { fmt: true }); });
-      await putPhoto(d, img);
+      await putPhoto(d, ph);
       drawPhoto(d);
       toast(L("Foto guardada. Ya la ve todo el equipo.", "Photo saved. The whole team can see it now.", "Foto opgeslagen. Het hele team ziet hem nu."));
-    } catch (e) {
-      toast(e.fmt ? L("Este formato de imagen no se puede abrir aquí. Prueba con JPG o PNG.", "This image format cannot be opened here. Try JPG or PNG.", "Dit afbeeldingsformaat kan hier niet worden geopend. Probeer JPG of PNG.")
-        : L("No se pudo subir la foto. Revisa la conexión.", "The photo could not be uploaded. Check the connection.", "De foto kon niet worden geüpload. Controleer de verbinding."));
+    } catch {
+      toast(L("No se pudo subir la foto. Revisa la conexión.", "The photo could not be uploaded. Check the connection.", "De foto kon niet worden geüpload. Controleer de verbinding."));
     } finally { box.classList.remove("busy"); }
+  }
+  const pick = async (file) => {
+    if (!file) return;
+    if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic|heif|gif)$/i.test(file.name)) return toast(L("Elige una imagen", "Choose an image", "Kies een afbeelding"));
+    let src;
+    try { src = await readImage(file); } catch { return toast(L("Este formato de imagen no se puede abrir aquí. Prueba con JPG o PNG.", "This image format cannot be opened here. Try JPG or PNG.", "Dit afbeeldingsformaat kan hier niet worden geopend. Probeer JPG of PNG.")); }
+    if (Math.min(imgW(src), imgH(src)) < 500) toast(L("La foto es pequeña: puede verse menos nítida. Si puedes, usa una de más resolución.", "The photo is small: it may look less sharp. Use a higher-resolution one if you can.", "De foto is klein: hij kan minder scherp lijken. Gebruik zo mogelijk een grotere."));
+    edit(src, true);
   };
-  $$("input[type=file]", box).forEach((inp) => inp.addEventListener("change", () => { upload(inp.files[0]); inp.value = ""; }));
+  $$("input[type=file]", box).forEach((inp) => inp.addEventListener("change", () => { pick(inp.files[0]); inp.value = ""; }));
   $$("label[role=button]", box).forEach((lb) => lb.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("input", lb).click(); } }));
   box.ondragover = (e) => { e.preventDefault(); box.classList.add("over"); };
   box.ondragleave = () => box.classList.remove("over");
-  box.ondrop = (e) => { e.preventDefault(); box.classList.remove("over"); upload(e.dataTransfer.files[0]); };
+  box.ondrop = (e) => { e.preventDefault(); box.classList.remove("over"); pick(e.dataTransfer.files[0]); };
 }
 
 /* ───────────────────────── Platos ───────────────────────── */
@@ -857,13 +1240,14 @@ function vPlatos() {
     $("#res").innerHTML = list.length
       ? groupBy(list, "cat", NOCAT()).map(([cat, ds]) => `<div class="cat-h">${esc(cat)}</div><div class="list">${ds.map((d) => {
           const c = C.calcDish(d, data);
-          return `<a class="item" href="#/plato/${d.id}"><span class="dot ${c.status}" aria-hidden="true"></span>
+          return `<a class="item${d.photo ? " has-ph" : ""}" href="#/plato/${d.id}"><span class="dot ${c.status}" aria-hidden="true"></span>${thumbHTML(d)}
             <div class="grow"><div class="t">${esc(dName(d))}</div>
             <div class="s">${c.status === "empty" ? L("Falta añadir ingredientes", "Add ingredients", "Voeg ingrediënten toe") : `${L("Costo/ración", "Cost/portion", "Kosten/portie")} ${eur(c.costPP)} · ${L("Venta", "Price", "Prijs")} ${eur(c.sale)}`}</div></div>
             <div class="v">${c.status === "empty" ? `<span class="pill empty">${STATUS_TXT().empty}</span>` : `<b>${signEur(c.profit)}</b><span class="pill ${c.status}">${pct(c.realMargin)}</span>`}</div>
             <span class="edit-go" aria-hidden="true">${L("Editar", "Edit", "Bewerken")} ›</span></a>`;
         }).join("")}</div>`).join("")
       : `<div class="empty-state"><b>${q ? L("No se encontró ningún plato", "No dish found", "Geen gerecht gevonden") : L("Todavía no hay platos", "No dishes yet", "Nog geen gerechten")}</b>${q ? "" : L("Escribe el nombre arriba y pulsa «Crear».", "Type the name above and press “Create”.", "Typ de naam hierboven en druk op “Aanmaken”.")}</div>`;
+    hydrateThumbs();
   };
   $("#q")?.addEventListener("input", (e) => { platoQuery = e.target.value; draw(); });
   $("#newDish").addEventListener("submit", (e) => {
@@ -1219,7 +1603,7 @@ function openIngSheet(onSave, ing = null, name = "") {
     $("#iprev").hidden = !(net > 0);
     if (net > 0) $("#iprev").innerHTML = `${L("Costo neto", "Net cost", "Nettokosten")}: <b>${eur3(net)} / ${unitName(p.unit)}</b>${eq ? ` (${eq})` : ""}`;
   };
-  bind(f, p, prev);
+  bind(f, p, prev, false);
   f.addEventListener("submit", (e) => {
     e.preventDefault();
     if (!p.name.trim()) { f.querySelector("[data-k=name]").focus(); return toast(L("Escribe el nombre del ingrediente.", "Type the ingredient name.", "Typ de naam van het ingrediënt.")); }
@@ -1442,7 +1826,8 @@ function vAjustes() {
         <li>${L("<b>Resumen</b>: indicadores y gráfico de a dónde va cada euro.", "<b>Summary</b>: key figures and a chart of where each euro goes.", "<b>Overzicht</b>: kerncijfers en een grafiek van waar elke euro naartoe gaat.")}</li>
         <li>${L("<b>Platos</b>: costo, precio, beneficio y food cost, con gráficos.", "<b>Dishes</b>: cost, price, profit and food cost, with charts.", "<b>Gerechten</b>: kosten, prijs, winst en food cost, met grafieken.")}</li>
         <li>${L("<b>Escandallos</b>: la ficha de cada plato con fórmulas que se recalculan.", "<b>Recipe costing</b>: each dish's sheet with formulas that recalculate.", "<b>Kostprijsberekening</b>: de kaart van elk gerecht met formules die herberekenen.")}</li>
-        <li>${L("<b>Ingredientes y Ajustes</b>.", "<b>Ingredients and Settings</b>.", "<b>Ingrediënten en Instellingen</b>.")}</li>
+        <li>${L("<b>Revisión</b>: lo que encontró el revisor automático, siempre al día.", "<b>Review</b>: what the automatic reviewer found, always up to date.", "<b>Controle</b>: wat de automatische controle vond, altijd actueel.")}</li>
+        <li>${L("<b>Ingredientes</b>, <b>Inventario</b> (si lo usas) y <b>Ajustes</b>.", "<b>Ingredients</b>, <b>Inventory</b> (if you use it) and <b>Settings</b>.", "<b>Ingrediënten</b>, <b>Voorraad</b> (als je die gebruikt) en <b>Instellingen</b>.")}</li>
       </ul>
       <div class="actions" style="margin-top:6px"><button class="btn primary" id="xlsx">⬇ ${L("Descargar Excel completo", "Download full Excel", "Volledige Excel downloaden")}</button></div>
       <div class="xl-live" id="xlLive">
@@ -1453,7 +1838,7 @@ function vAjustes() {
           <li>${L("En Excel: <b>Datos → Obtener datos → De otras fuentes → De la web</b>.", "In Excel: <b>Data → Get Data → From Other Sources → From Web</b>.", "In Excel: <b>Gegevens → Gegevens ophalen → Uit andere bronnen → Van het web</b>.")}</li>
           <li>${L("Pega el enlace y pulsa <b>Aceptar</b>.", "Paste the link and press <b>OK</b>.", "Plak de link en druk op <b>OK</b>.")}</li>
           <li>${L("Marca las hojas que quieras (Platos, Ingredientes…) y pulsa <b>Cargar</b>.", "Tick the sheets you want (Dishes, Ingredients…) and press <b>Load</b>.", "Vink de gewenste bladen aan (Gerechten, Ingrediënten…) en druk op <b>Laden</b>.")}</li>
-          <li>${L("Para ver los últimos cambios: <b>Datos → Actualizar todo</b>.", "To see the latest changes: <b>Data → Refresh All</b>.", "Voor de laatste wijzigingen: <b>Gegevens → Alles vernieuwen</b>.")}</li>
+          <li>${L("Para que se actualice solo: <b>Datos → Consultas y conexiones</b>, clic derecho en la consulta → <b>Propiedades</b> → marca <b>Actualizar cada 5 minutos</b> y <b>Actualizar al abrir el archivo</b>.", "To make it update itself: <b>Data → Queries & Connections</b>, right-click the query → <b>Properties</b> → tick <b>Refresh every 5 minutes</b> and <b>Refresh data when opening the file</b>.", "Om het vanzelf bij te werken: <b>Gegevens → Query's en verbindingen</b>, rechtsklik op de query → <b>Eigenschappen</b> → vink <b>Elke 5 minuten vernieuwen</b> en <b>Gegevens vernieuwen bij openen</b> aan.")}</li>
         </ol>
         <p class="small muted">${L("Guarda el enlace solo para el equipo: quien lo tenga puede ver los datos (no cambiarlos).", "Keep the link within the team: anyone who has it can see the data (not change it).", "Deel de link alleen met het team: wie hem heeft kan de gegevens zien (niet wijzigen).")}</p>`
         : `<p class="small muted">${L("Disponible cuando la app está conectada a la nube.", "Available when the app is connected to the cloud.", "Beschikbaar als de app met de cloud verbonden is.")}</p>`}
@@ -1572,5 +1957,16 @@ mountLogos(document);
 paintChrome();
 setSync(isDirty() ? "saving" : "local");
 render();
+runReview();
 pull();
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  const hadSW = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js");
+  // Versión nueva publicada: se recarga sola en cuanto nadie está escribiendo
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadSW || reloading) return;
+    const tryReload = () => { if (isEditing() || typing() || isDirty()) return setTimeout(tryReload, 3000); reloading = true; location.reload(); };
+    tryReload();
+  });
+}

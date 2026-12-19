@@ -4,14 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Bar Buuf · Keuken</title>
-  <meta name="description" content="Keuken de Bar Buuf (Ámsterdam): costos de recetas, precio de venta con IVA, rentabilidad, escandallo e ingeniería de menú.">
+  <meta name="description" content="Keuken de Bar Buuf (Ámsterdam): costos de recetas, precio de venta con IVA, rentabilidad, escandallo, inventario opcional y fotos de los platos.">
   <meta name="theme-color" content="#efebe6">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Bar Buuf">
+  <link rel="preload" href="fonts/jost-300.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
+  <link rel="modulepreload" href="app.js"><link rel="modulepreload" href="calc.js"><link rel="modulepreload" href="i18n.js"><link rel="modulepreload" href="revisor.js"><link rel="modulepreload" href="charts.js"><link rel="modulepreload" href="logo.js"><link rel="modulepreload" href="seed.js">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -19,6 +21,7 @@
     <symbol id="i-dish" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7"/><path d="M3 13h1M20 13h1M12 4v2"/><path d="M9 13a3 3 0 0 1 3-3"/></symbol>
     <symbol id="i-ing" viewBox="0 0 24 24"><path d="M7 20c-2-2-2-6 1-9l5-5c2-2 6-2 6-2s0 4-2 6l-5 5c-3 3-7 3-9 1z"/><path d="M14 10l-6 6"/></symbol>
     <symbol id="i-bon" viewBox="0 0 24 24"><path d="M5 3h14v18l-2.3-1.6L14.3 21 12 19.4 9.7 21l-2.4-1.6L5 21z"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4"/></symbol>
+    <symbol id="i-inv" viewBox="0 0 24 24"><path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol>
     <symbol id="i-set" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></symbol>
   </svg>
 
@@ -28,6 +31,7 @@
     </a>
     <div class="top-r">
       <div class="langs" role="group" aria-label="Idioma · Language · Taal" data-langs></div>
+      <button id="rev" class="rev" type="button" title="Revisor"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg><span class="rev-n">✓</span></button>
       <button id="sync" class="sync" type="button" title="Estado de guardado"><i class="sync-ic" aria-hidden="true"></i><span class="sync-tx">…</span></button>
     </div>
   </header>
@@ -36,6 +40,7 @@
     <a href="#/resumen" data-tab="resumen"><svg class="ico"><use href="#i-dash"/></svg><span data-t="resumen">Panel</span></a>
     <a href="#/platos" data-tab="platos"><svg class="ico"><use href="#i-dish"/></svg><span data-t="platos">Platos</span></a>
     <a href="#/ingredientes" data-tab="ingredientes"><svg class="ico"><use href="#i-ing"/></svg><span data-t="ingredientes">Ingredientes</span></a>
+    <a href="#/inventario" data-tab="inventario"><svg class="ico"><use href="#i-inv"/></svg><span data-t="inventario">Inventario</span></a>
     <a href="#/escandallo" data-tab="escandallo"><svg class="ico"><use href="#i-bon"/></svg><span data-t="escandallo">Escandallo</span></a>
     <a href="#/ajustes" data-tab="ajustes"><svg class="ico"><use href="#i-set"/></svg><span data-t="ajustes">Ajustes</span></a>
   </nav>
