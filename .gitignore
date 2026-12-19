@@ -14,7 +14,8 @@ out/
 !.env.example
 
 # Herramientas locales
-.claude/
+.claude/*
+!.claude/skills/
 .playwright-mcp/
 
 # Archivos del sistema
