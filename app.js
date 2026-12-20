@@ -559,6 +559,36 @@ function wireDemo() {
   $("#demoOk")?.addEventListener("click", () => { data.config.demo = false; save(); render(); });
 }
 
+/* ---------- Instalar en el móvil (Android / iPhone / iPad) ---------- */
+let installEvt = null;
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isMobile = () => isIOS() || /android/i.test(navigator.userAgent) || matchMedia("(pointer: coarse)").matches;
+function refreshInstall() { document.querySelectorAll("[data-install]").forEach((n) => { n.outerHTML = installHTML(n.dataset.install); }); }
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; refreshInstall(); });
+window.addEventListener("appinstalled", () => { installEvt = null; localStorage.setItem("bb-inst-off", "1"); refreshInstall(); toast(L("App instalada ✓", "App installed ✓", "App geïnstalleerd ✓")); });
+function installSteps() {
+  if (isIOS()) return `<ol class="inst-steps">
+      <li>${L("Abre <b>barbuuf.vercel.app</b> en <b>Safari</b>.", "Open <b>barbuuf.vercel.app</b> in <b>Safari</b>.", "Open <b>barbuuf.vercel.app</b> in <b>Safari</b>.")}</li>
+      <li>${L("Toca <b>Compartir</b> <span class=\"inst-ic\">⬆︎</span> (abajo o arriba).", "Tap <b>Share</b> <span class=\"inst-ic\">⬆︎</span> (bottom or top).", "Tik op <b>Delen</b> <span class=\"inst-ic\">⬆︎</span> (onder of boven).")}</li>
+      <li>${L("Elige <b>«Añadir a pantalla de inicio»</b> y luego <b>Añadir</b>.", "Choose <b>“Add to Home Screen”</b>, then <b>Add</b>.", "Kies <b>‘Zet op beginscherm’</b> en dan <b>Voeg toe</b>.")}</li></ol>`;
+  return `<ol class="inst-steps">
+      <li>${L("Abre <b>barbuuf.vercel.app</b> en <b>Chrome</b>.", "Open <b>barbuuf.vercel.app</b> in <b>Chrome</b>.", "Open <b>barbuuf.vercel.app</b> in <b>Chrome</b>.")}</li>
+      <li>${L("Toca el menú <b>⋮</b> (arriba a la derecha).", "Tap the <b>⋮</b> menu (top right).", "Tik op het menu <b>⋮</b> (rechtsboven).")}</li>
+      <li>${L("Elige <b>«Instalar aplicación»</b> o <b>«Añadir a pantalla de inicio»</b>.", "Choose <b>“Install app”</b> or <b>“Add to Home screen”</b>.", "Kies <b>‘App installeren’</b> of <b>‘Toevoegen aan startscherm’</b>.")}</li></ol>`;
+}
+function installHTML(kind = "card") {
+  if (isStandalone()) return kind === "banner" ? `<div data-install="banner" hidden></div>` : `<div class="card" data-install="card"><p class="inst-ok">✓ ${L("Ya la estás usando como app instalada.", "You are already using it as an installed app.", "Je gebruikt hem al als geïnstalleerde app.")}</p></div>`;
+  if (kind === "banner" && (!isMobile() || localStorage.getItem("bb-inst-off"))) return `<div data-install="banner" hidden></div>`;
+  const btn = installEvt ? `<button class="btn primary" type="button" data-inst-go>${L("Instalar app", "Install app", "App installeren")}</button>` : "";
+  const head = `<div class="inst-head"><img src="apple-touch-icon.png" alt="" width="48" height="48"><div><b>${L("Bar Buuf en tu móvil", "Bar Buuf on your phone", "Bar Buuf op je telefoon")}</b><span>${L("Android y iPhone/iPad: un icono en la pantalla de inicio, pantalla completa y funciona sin conexión.", "Android and iPhone/iPad: an icon on the home screen, full screen and works offline.", "Android en iPhone/iPad: een icoon op het beginscherm, volledig scherm en werkt offline.")}</span></div>${kind === "banner" ? `<button class="icon-btn" type="button" data-inst-x aria-label="${L("Cerrar", "Close", "Sluiten")}">✕</button>` : ""}</div>`;
+  return `<div class="card inst ${kind}" data-install="${kind}">${head}${btn || installSteps()}</div>`;
+}
+document.addEventListener("click", async (e) => {
+  if (e.target.closest("[data-inst-x]")) { localStorage.setItem("bb-inst-off", "1"); refreshInstall(); return; }
+  if (e.target.closest("[data-inst-go]") && installEvt) { installEvt.prompt(); const r = await installEvt.userChoice; if (r.outcome === "accepted") installEvt = null; refreshInstall(); }
+});
+
 function vResumen() {
   const cfg = data.config;
   const rows = data.dishes.map((d) => ({ d, c: C.calcDish(d, data) })).filter((r) => r.c.status !== "empty");
@@ -572,6 +602,7 @@ function vResumen() {
 
   view.innerHTML = `
     ${demoBanner()}
+    ${installHTML("banner")}
     <div class="page-head"><div><h1>${L("Panel de control", "Dashboard", "Overzicht")}</h1>
       <p class="lead">${esc(cfg.name || "Bar Buuf")} · ${L(`Costos y precios de la carta al día. Precios con IVA (BTW) ${numL(cfg.vatFood)} %.`, `Menu costs and prices, up to date. Prices incl. ${numL(cfg.vatFood)}% VAT (BTW).`, `Kosten en prijzen van de kaart, actueel. Prijzen incl. ${numL(cfg.vatFood)}% btw.`)}</p></div></div>
     <div class="kpis">
@@ -1788,6 +1819,9 @@ function vAjustes() {
       <div class="langs big" role="group" data-langs>${langsHTML()}</div>
       <p class="small muted" style="margin:10px 0 0">${L("Cada persona elige su idioma en su dispositivo. Los nombres de platos, ingredientes y categorías se traducen solos a español, inglés y neerlandés.", "Each person picks their language on their own device. Dish, ingredient and category names are translated automatically into Spanish, English and Dutch.", "Iedereen kiest de taal op het eigen apparaat. Namen van gerechten, ingrediënten en categorieën worden automatisch vertaald naar Spaans, Engels en Nederlands.")}</p>
     </div>
+
+    <h2>${L("Instalar en el móvil", "Install on your phone", "Installeren op je telefoon")}</h2>
+    ${installHTML("card")}
 
     <div id="cfg">
     <h2>${L("Restaurante e IVA", "Restaurant & VAT", "Restaurant en btw")}</h2>

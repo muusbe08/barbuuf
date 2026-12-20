@@ -606,3 +606,16 @@ details.help p { margin: 8px 0; font-size: .88rem; line-height: 1.5; color: #4a3
 .ph-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .ph-row .check { margin: 0 auto 0 0; }
 .ph-editor .sheet-acts { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* Instalar app (Android / iOS) */
+.inst { display: grid; gap: 12px; }
+.inst.banner { margin-bottom: 16px; border: 1px solid rgba(197,86,23,.25); }
+.inst-head { display: flex; gap: 12px; align-items: flex-start; }
+.inst-head img { border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); flex: none; }
+.inst-head div { display: grid; gap: 2px; flex: 1; }
+.inst-head span { font-size: .88rem; color: var(--muted); }
+.inst-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 6px; font-size: .92rem; }
+.inst-ic { display: inline-block; padding: 0 5px; border-radius: 6px; background: rgba(0,0,0,.06); }
+.inst-ok { margin: 0; color: var(--ok, #2e7d32); font-weight: 600; }
+.inst .btn { justify-self: start; }
+@media (display-mode: standalone) { [data-install="banner"] { display: none !important; } }

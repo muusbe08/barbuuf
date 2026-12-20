@@ -1,8 +1,8 @@
 // Service worker: la app abre al instante (desde la copia guardada) y sin conexión.
 // Los archivos se sirven de la caché y se renuevan por detrás; cada versión nueva usa otro nombre
 // de caché, así que al publicar se descarga entera y la app se recarga sola con lo nuevo.
-const CACHE = 'barbuuf-v11';
-const SHELL = ['/', 'index.html', 'styles.css', 'app.js', 'calc.js', 'charts.js', 'logo.js', 'seed.js', 'i18n.js', 'revisor.js', 'excel.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/jost-300.woff2'];
+const CACHE = 'barbuuf-v12';
+const SHELL = ['/', 'index.html', 'styles.css', 'app.js', 'calc.js', 'charts.js', 'logo.js', 'seed.js', 'i18n.js', 'revisor.js', 'excel.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'fonts/jost-300.woff2'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
