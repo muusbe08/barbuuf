@@ -110,6 +110,31 @@ function absorb(remote, v) {
   return changed;
 }
 
+/* ── Sin conexión: todo se guarda en el dispositivo y se sube solo al volver la red ──
+   · los datos van a localStorage al momento (save) y, si la subida falla, a una «bandeja de salida»
+     en IndexedDB que el service worker puede enviar aunque la app esté cerrada (Android/Chrome);
+   · mientras la app está abierta se reintenta cada 5 s → 1 min, y al volver la red o abrir la app;
+   · el navegador recibe la petición de no borrar nunca estos datos (almacenamiento persistente). */
+const idb = (fn) => new Promise((ok, ko) => {
+  const q = indexedDB.open("barbuuf", 1);
+  q.onupgradeneeded = () => q.result.createObjectStore("kv");
+  q.onerror = () => ko(q.error);
+  q.onsuccess = () => { const db = q.result, tx = db.transaction("kv", "readwrite"), r = fn(tx.objectStore("kv")); tx.oncomplete = () => { db.close(); ok(r?.result); }; tx.onerror = () => { db.close(); ko(tx.error); }; };
+});
+function queueOutbox() {
+  if (!("indexedDB" in window)) return;
+  idb((st) => st.put({ data: clone(data), v: ver, pin: pin(), at: Date.now() }, "outbox"))
+    .then(() => navigator.serviceWorker?.ready).then((reg) => reg?.sync?.register("bb-push")).catch(() => {});
+}
+const clearOutbox = () => { if ("indexedDB" in window) idb((st) => st.delete("outbox")).catch(() => {}); };
+let retryMs = 0, retryT = null;
+function retryLater() {
+  clearTimeout(retryT);
+  retryMs = Math.min(retryMs ? retryMs * 2 : 5000, 60000);
+  retryT = setTimeout(() => { if (isDirty() || Object.keys(phQ()).length) pull(); }, retryMs);
+}
+navigator.storage?.persist?.().catch(() => {});
+
 let pushing = false, again = false;
 async function push() {
   if (pushing) { again = true; return; }
@@ -127,8 +152,10 @@ async function push() {
       break;
     }
     setSync(isDirty() ? "saving" : "ok");
+    if (ok) { retryMs = 0; if (!isDirty()) clearOutbox(); flushPhotos(); }
   } catch (e) {
     setSync(e.pin ? "pin" : "offline");
+    if (!e.pin) { queueOutbox(); retryLater(); }
   }
   pushing = false;
   if (ok && (again || isDirty())) { again = false; clearTimeout(syncTimer); syncTimer = setTimeout(push, 400); }
@@ -141,6 +168,7 @@ async function pull() {
   try {
     const r = await api("GET", null, base && ver ? `/api/data?v=${ver}` : "/api/data");
     unlock();
+    retryMs = 0; flushPhotos();
     if (r.same) { if (isDirty()) { pulling = false; await push(); } else setSync("ok"); return; }
     if (!r.data) { ver = r.v || 0; base = null; pulling = false; await push(); return; }                       // nube vacía: se suben los datos de aquí
     if (r.v === ver && base) { if (isDirty()) push(); else setSync("ok"); return; }
@@ -155,7 +183,7 @@ async function pull() {
     if (changed) { refresh(); scheduleReview(); }
   } catch (e) {
     if (e.pin) { setSync("pin"); askPin(pinTried); }
-    else setSync(["127.0.0.1", "localhost"].includes(location.hostname) ? "local" : "offline");
+    else { setSync(["127.0.0.1", "localhost"].includes(location.hostname) ? "local" : "offline"); if (isDirty() || Object.keys(phQ()).length) retryLater(); }
   } finally {
     pulling = false;
   }
@@ -265,7 +293,7 @@ function askPin(wrong) {
       <div class="langs lock-langs" role="group" aria-label="Idioma · Language · Taal" data-langs>${langsHTML()}</div>
       <h1 class="logo lg" data-logo></h1>
       <p class="muted">${L("Escribe el código de acceso para entrar en Keuken.", "Enter the access code to open Keuken.", "Voer de toegangscode in om Keuken te openen.")}</p>
-      <input id="pinIn" type="password" autocomplete="current-password" autocapitalize="none" placeholder="${L("Código de acceso", "Access code", "Toegangscode")}">
+      <input id="pinIn" type="password" inputmode="numeric" autocomplete="current-password" autocapitalize="none" placeholder="${L("Código de acceso", "Access code", "Toegangscode")}">
       <p id="pinErr" class="pin-err" hidden>${L("Código incorrecto. Inténtalo de nuevo.", "Wrong code. Please try again.", "Onjuiste code. Probeer het opnieuw.")}</p>
       <button class="btn primary block" type="submit">${L("Entrar", "Enter", "Openen")}</button></form>`;
     document.body.appendChild(box);
@@ -994,6 +1022,9 @@ function vEscandallo() {
    para que se vea nítida en pantallas retina, más una miniatura ligera para las listas.
    Las fotos se guardan también en la caché del dispositivo: la segunda vez cargan al instante y sin red. */
 const PH_W = 1600, PH_H = 1200, TH_W = 480, TH_H = 360;
+const LS_PHQ = "barbuuf-photo-queue";
+function phQ() { try { return JSON.parse(localStorage.getItem(LS_PHQ)) || {}; } catch { return {}; } }
+const setPhQ = (q) => localStorage.setItem(LS_PHQ, J(q));
 const photoMem = new Map(); // "id:v:t" → URL
 const photoKey = (d, thumb) => `${d.id}:${d.photo.v}:${thumb ? "t" : "f"}`;
 async function photoCache() { try { return await caches.open("barbuuf-photos"); } catch { return null; } }
@@ -1004,6 +1035,7 @@ async function loadPhoto(d, thumb = false) {
   const cache = await photoCache();
   let blob = cache && (await cache.match(url).then((r) => r?.blob()).catch(() => null));
   if (!blob) {
+    if (d.photo.up === 0) throw Object.assign(new Error("pending"), { pending: true });   // aún no ha llegado a la nube
     const r = await api("GET", null, `/api/photo?id=${encodeURIComponent(d.id)}${thumb ? "&t=1" : ""}`);
     blob = await (await fetch(r.img)).blob();
     cache?.put(url, new Response(blob, { headers: { "Content-Type": blob.type } })).catch(() => {});
@@ -1169,16 +1201,52 @@ function openPhotoEditor(source, d, { pro = true } = {}) {
   });
 }
 
+// Cola de fotos por subir: { idPlato: versión | "del" }. La foto queda en el dispositivo y el plato
+// lleva photo.up = 0 hasta que llega a la nube; así los demás saben que está en camino.
 async function putPhoto(d, ph) {
-  await api("PUT", { id: d.id, img: ph.img, thumb: ph.thumb }, "/api/photo");
-  d.photo = { v: uid("p"), at: today() };
+  const cache = await photoCache();
+  if (!cache) await api("PUT", { id: d.id, img: ph.img, thumb: ph.thumb }, "/api/photo"); // sin caché: subida directa
+  const v = uid("p");
+  d.photo = cache ? { v, at: today(), up: 0 } : { v, at: today() };
   const [full, th] = await Promise.all([fetch(ph.img).then((r) => r.blob()), fetch(ph.thumb).then((r) => r.blob())]);
   photoMem.set(photoKey(d, false), URL.createObjectURL(full));
   photoMem.set(photoKey(d, true), URL.createObjectURL(th));
-  const cache = await photoCache();
-  cache?.put(`/__photo/${photoKey(d, false)}`, new Response(full)).catch(() => {});
-  cache?.put(`/__photo/${photoKey(d, true)}`, new Response(th)).catch(() => {});
+  if (cache) {
+    await Promise.all([cache.put(`/__photo/${photoKey(d, false)}`, new Response(full)), cache.put(`/__photo/${photoKey(d, true)}`, new Response(th)),
+      cache.put(`/__pending/${d.id}`, new Response(J({ v, img: ph.img, thumb: ph.thumb })))]).catch(() => {});
+    const q = phQ(); q[d.id] = v; setPhQ(q);
+  }
   save();
+  return cache ? flushPhotos() : true;
+}
+async function delPhoto(d) {
+  const pending = d.photo?.up === 0;
+  delete d.photo; save();
+  const q = phQ();
+  if (pending) { delete q[d.id]; setPhQ(q); (await photoCache())?.delete(`/__pending/${d.id}`); return; }
+  q[d.id] = "del"; setPhQ(q);
+  flushPhotos();
+}
+let flushingPh = null;
+function flushPhotos() { return (flushingPh ||= doFlushPhotos().finally(() => { flushingPh = null; })); }
+async function doFlushPhotos() {
+  const q = phQ(), ids = Object.keys(q);
+  if (!ids.length) return true;
+  const cache = await photoCache();
+  for (const id of ids) {
+    const v = q[id], d = data.dishes.find((x) => x.id === id);
+    const done = () => { const q2 = phQ(); if (q2[id] === v) { delete q2[id]; setPhQ(q2); } if (v !== "del") cache?.delete(`/__pending/${id}`); };
+    try {
+      if (v === "del") { if (!d?.photo) await api("DELETE", null, "/api/photo?id=" + encodeURIComponent(id)); done(); continue; }
+      if (!d || d.photo?.v !== v) { done(); continue; }                                   // plato borrado o foto cambiada
+      const p = await cache?.match(`/__pending/${id}`).then((r) => r?.json()).catch(() => null);
+      if (!p) { delete d.photo; save(); done(); continue; }                                 // se perdió la copia local
+      await api("PUT", { id, img: p.img, thumb: p.thumb }, "/api/photo");
+      if (d.photo?.v === v) { delete d.photo.up; save(); }
+      done();
+    } catch (e) { return false; }                                                          // sin red: se reintenta luego
+  }
+  return true;
 }
 function drawPhoto(d) {
   const box = $("#photo");
@@ -1195,16 +1263,14 @@ function drawPhoto(d) {
     // Primero la miniatura (rápida), después la foto grande
     loadPhoto(d, true).then((src) => { if (im.isConnected && !im.src && d.photo && photoKey(d, false) === k) { im.src = src; frame.classList.remove("loading"); frame.classList.add("soft"); } }).catch(() => {});
     loadPhoto(d).then((src) => { if (!d.photo || photoKey(d, false) !== k || !im.isConnected) return; const hi = new Image(); hi.onload = () => { im.src = src; frame.classList.remove("loading", "soft"); }; hi.src = src; })
-      .catch(() => { if (im.src) return; frame.classList.remove("loading"); frame.classList.add("fail"); frame.dataset.msg = navigator.onLine ? L("No se pudo cargar la foto", "The photo could not be loaded", "De foto kon niet worden geladen") : L("Sin conexión: la foto se verá al volver la red", "Offline: the photo will show when you are back online", "Offline: de foto verschijnt zodra je weer online bent"); });
+      .catch((e) => { if (im.src) return; frame.classList.remove("loading"); frame.classList.add("fail"); frame.dataset.msg = e?.pending ? L("La foto se está subiendo desde el dispositivo que la hizo. Aparecerá sola en cuanto tenga conexión.", "The photo is uploading from the device that took it. It will appear by itself as soon as that device is online.", "De foto wordt geüpload vanaf het apparaat dat hem maakte. Hij verschijnt vanzelf zodra dat apparaat online is.") : navigator.onLine ? L("No se pudo cargar la foto", "The photo could not be loaded", "De foto kon niet worden geladen") : L("Sin conexión: la foto se verá al volver la red", "Offline: the photo will show when you are back online", "Offline: de foto verschijnt zodra je weer online bent"); });
     $("#phEdit").addEventListener("click", async () => {
       try { const src = await loadPhoto(d); edit(await loadImg(src), false); } catch { toast(L("No se pudo abrir la foto", "The photo could not be opened", "De foto kon niet worden geopend")); }
     });
     $("#phDel").addEventListener("click", async () => {
       if (!confirm(L(`¿Quitar la foto de ${dName(d)}?`, `Remove the photo of ${dName(d)}?`, `De foto van ${dName(d)} verwijderen?`))) return;
       const keep = await Promise.all([loadPhoto(d).catch(() => null), loadPhoto(d, true).catch(() => null)]);
-      try { await api("DELETE", null, "/api/photo?id=" + encodeURIComponent(d.id)); }
-      catch { return toast(L("No se pudo quitar la foto. Revisa la conexión.", "The photo could not be removed. Check the connection.", "De foto kon niet worden verwijderd. Controleer de verbinding.")); }
-      delete d.photo; save(); drawPhoto(d);
+      await delPhoto(d); drawPhoto(d);
       const toData = (u) => fetch(u).then((r) => r.blob()).then((b) => new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); }));
       toast(L("Foto quitada", "Photo removed", "Foto verwijderd"), keep[0] && { label: L("Deshacer", "Undo", "Ongedaan maken"), fn: async () => {
         try { const img = await toData(keep[0]); await putPhoto(d, { img, thumb: keep[1] ? await toData(keep[1]) : img }); drawPhoto(d); }
@@ -1223,11 +1289,12 @@ function drawPhoto(d) {
     if (!ph) return;
     box.classList.add("busy");
     try {
-      await putPhoto(d, ph);
+      const up = await putPhoto(d, ph);
       drawPhoto(d);
-      toast(L("Foto guardada. Ya la ve todo el equipo.", "Photo saved. The whole team can see it now.", "Foto opgeslagen. Het hele team ziet hem nu."));
+      toast(up ? L("Foto guardada. Ya la ve todo el equipo.", "Photo saved. The whole team can see it now.", "Foto opgeslagen. Het hele team ziet hem nu.")
+        : L("Foto guardada en este dispositivo. Se subirá sola en cuanto haya conexión.", "Photo saved on this device. It will upload by itself as soon as you are online.", "Foto op dit apparaat opgeslagen. Hij wordt vanzelf geüpload zodra je online bent."));
     } catch {
-      toast(L("No se pudo subir la foto. Revisa la conexión.", "The photo could not be uploaded. Check the connection.", "De foto kon niet worden geüpload. Controleer de verbinding."));
+      toast(L("No se pudo guardar la foto.", "The photo could not be saved.", "De foto kon niet worden opgeslagen."));
     } finally { box.classList.remove("busy"); }
   }
   const pick = async (file) => {
