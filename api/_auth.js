@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 // Código de acceso: el de la variable APP_PIN o, si no existe, el elegido por el dueño
 // (aquí solo se guarda su huella SHA-256, no el código).
 export const sha = (s) => createHash("sha256").update(String(s)).digest("hex");
-export const PIN_HASH = process.env.APP_PIN ? sha(process.env.APP_PIN.trim().toLowerCase()) : "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4";
+export const PIN_HASH = process.env.APP_PIN ? sha(process.env.APP_PIN.trim().toLowerCase()) : "e424b3bbdbfa936f711e499c91d0958177cd7e94984bcf26b639c2811185b36b";
 export const pinOk = (req) => sha((req.headers["x-pin"] || "").trim().toLowerCase()) === PIN_HASH;
 // Clave de solo lectura para el Excel conectado (derivada del código, no lo revela)
 // (fija con la huella del código anterior para que el Excel ya conectado siga funcionando)

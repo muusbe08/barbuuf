@@ -293,7 +293,7 @@ function askPin(wrong) {
       <div class="langs lock-langs" role="group" aria-label="Idioma · Language · Taal" data-langs>${langsHTML()}</div>
       <h1 class="logo lg" data-logo></h1>
       <p class="muted">${L("Escribe el código de acceso para entrar en Keuken.", "Enter the access code to open Keuken.", "Voer de toegangscode in om Keuken te openen.")}</p>
-      <input id="pinIn" type="password" inputmode="numeric" autocomplete="current-password" autocapitalize="none" placeholder="${L("Código de acceso", "Access code", "Toegangscode")}">
+      <input id="pinIn" type="password" autocomplete="current-password" autocapitalize="none" placeholder="${L("Código de acceso", "Access code", "Toegangscode")}">
       <p id="pinErr" class="pin-err" hidden>${L("Código incorrecto. Inténtalo de nuevo.", "Wrong code. Please try again.", "Onjuiste code. Probeer het opnieuw.")}</p>
       <button class="btn primary block" type="submit">${L("Entrar", "Enter", "Openen")}</button></form>`;
     document.body.appendChild(box);
